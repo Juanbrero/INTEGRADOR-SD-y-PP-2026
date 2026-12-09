@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { generateWalletKeys, encryptPrivateKey, decryptPrivateKey } from '../utils/cryptoUtils';
+import { signedRequest } from '../utils/api';
 import { Wallet, Key, ShieldCheck, ArrowRight } from 'lucide-react';
 
 export default function WalletAuth({ onLogin }) {
@@ -11,7 +12,8 @@ export default function WalletAuth({ onLogin }) {
 
     const handleCreateWallet = async (e) => {
         e.preventDefault();
-        if (!alias || !password) return setError("Por favor completa todos los campos.");
+        const walletAlias = alias.trim();
+        if (walletAlias.length < 3 || walletAlias.length > 40) return setError("El alias debe tener entre 3 y 40 caracteres.");
         if (password.length < 6) return setError("La contraseña debe tener al menos 6 caracteres.");
         
         setLoading(true);
@@ -23,14 +25,15 @@ export default function WalletAuth({ onLogin }) {
             
             // 2. Encriptar la clave privada con la contraseña usando AES-GCM
             const encryptedPrivKey = await encryptPrivateKey(privateKey, password);
+            await signedRequest('/wallet/register_alias', privateKey, publicKeyPem, { alias: walletAlias });
             
             // 3. Guardar todo en localStorage
-            localStorage.setItem('wallet_alias', alias);
+            localStorage.setItem('wallet_alias', walletAlias);
             localStorage.setItem('wallet_public_key', publicKeyPem);
             localStorage.setItem('wallet_private_key_enc', encryptedPrivKey);
             
             // Iniciar sesión en memoria
-            onLogin({ alias, publicKeyPem, privateKey });
+            onLogin({ alias: walletAlias, publicKeyPem, privateKey });
         } catch (err) {
             setError("Error al crear la billetera: " + err.message);
         }
@@ -53,22 +56,21 @@ export default function WalletAuth({ onLogin }) {
                 throw new Error("No se encontró una billetera en este navegador.");
             }
 
-            if (savedAlias !== alias) {
+            if (savedAlias !== alias.trim()) {
                 throw new Error("El alias no coincide con la billetera guardada.");
             }
             
             // Desencriptar la clave privada
             const privateKey = await decryptPrivateKey(savedEncryptedPriv, password);
+            await signedRequest('/wallet/register_alias', privateKey, savedPublicKey, { alias: savedAlias });
             
             // Iniciar sesión
             onLogin({ alias: savedAlias, publicKeyPem: savedPublicKey, privateKey });
         } catch (err) {
-            setError("Credenciales incorrectas o billetera no encontrada.");
+            setError(err.message);
         }
         setLoading(false);
     };
-
-    const hasWallet = !!localStorage.getItem('wallet_alias');
 
     return (
         <div className="auth-container animate-fade-in">

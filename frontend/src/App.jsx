@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import WalletAuth from './components/WalletAuth';
 import Dashboard from './components/Dashboard';
 
@@ -15,24 +15,22 @@ export default function App() {
   };
 
   return (
-    <div className="app-container">
-      <nav className="top-nav glass-panel">
+    <>
+      <header className="site-header">
         <div className="nav-brand">🏆 StickerChain '26</div>
         {wallet && (
-          <div className="flex items-center" style={{ display: 'flex', gap: '15px' }}>
-            <span style={{ color: 'var(--text-muted)' }}>{wallet.alias}</span>
-            <button onClick={handleLogout} className="glass-button" style={{ padding: '6px 12px', fontSize: '12px' }}>
+          <div className="header-wallet">
+            <span>{wallet.alias}</span>
+            <button type="button" onClick={handleLogout} className="glass-button">
               Salir
             </button>
           </div>
         )}
-      </nav>
+      </header>
 
-      {!wallet ? (
-        <WalletAuth onLogin={handleLogin} />
-      ) : (
-        <Dashboard wallet={wallet} />
-      )}
-    </div>
+      <main className="app-container">
+        {wallet ? <Dashboard wallet={wallet} /> : <WalletAuth onLogin={handleLogin} />}
+      </main>
+    </>
   );
 }

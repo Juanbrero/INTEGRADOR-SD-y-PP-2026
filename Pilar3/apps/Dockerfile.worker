@@ -45,6 +45,7 @@ RUN pip3 install --no-cache-dir --upgrade pip && \
 
 # Copiar el script principal del minero y el binario CUDA compilado
 COPY --chown=10001:10001 Pilar3/worker_miner.py ./Pilar3/
+COPY --chown=10001:10001 mining_protocol.py ./
 COPY --from=builder --chown=10001:10001 /build/hit7_cuda ./hit7_cuda
 
 # Configurar variable para que worker_miner.py encuentre el binario compilado en Linux

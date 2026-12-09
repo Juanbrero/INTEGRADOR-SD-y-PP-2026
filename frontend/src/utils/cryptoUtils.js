@@ -71,13 +71,13 @@ export async function signPayload(privateKey, payload) {
 // Para proteger la clave privada con la contraseña del usuario
 // ==========================================
 
-async function getPasswordKey(password) {
+async function getPasswordKey(password, salt) {
     const enc = new TextEncoder();
     const keyMaterial = await window.crypto.subtle.importKey(
         "raw", enc.encode(password), { name: "PBKDF2" }, false, ["deriveBits", "deriveKey"]
     );
     return window.crypto.subtle.deriveKey(
-        { name: "PBKDF2", salt: enc.encode("stickerchain_salt_2026"), iterations: 100000, hash: "SHA-256" },
+        { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" },
         keyMaterial,
         { name: "AES-GCM", length: 256 },
         true,
@@ -87,10 +87,9 @@ async function getPasswordKey(password) {
 
 export async function encryptPrivateKey(privateKey, password) {
     const exportedPrivateKey = await window.crypto.subtle.exportKey("pkcs8", privateKey);
-    const aesKey = await getPasswordKey(password);
-    
-    // IV fijo para simplificar el prototipo (en prod debería ser aleatorio y guardado junto al cipher)
-    const iv = new Uint8Array(12); 
+    const salt = window.crypto.getRandomValues(new Uint8Array(16));
+    const iv = window.crypto.getRandomValues(new Uint8Array(12));
+    const aesKey = await getPasswordKey(password, salt);
     
     const encryptedBuffer = await window.crypto.subtle.encrypt(
         { name: "AES-GCM", iv: iv },
@@ -98,15 +97,21 @@ export async function encryptPrivateKey(privateKey, password) {
         exportedPrivateKey
     );
     
-    return btoa(String.fromCharCode(...new Uint8Array(encryptedBuffer)));
+    return JSON.stringify({
+        salt: btoa(String.fromCharCode(...salt)),
+        iv: btoa(String.fromCharCode(...iv)),
+        ciphertext: btoa(String.fromCharCode(...new Uint8Array(encryptedBuffer))),
+    });
 }
 
 export async function decryptPrivateKey(encryptedBase64, password) {
-    const encryptedBytes = new Uint8Array(atob(encryptedBase64).split("").map(c => c.charCodeAt(0)));
-    const aesKey = await getPasswordKey(password);
-    const iv = new Uint8Array(12);
-    
     try {
+        const decode = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
+        const wallet = encryptedBase64.startsWith('{') ? JSON.parse(encryptedBase64) : null;
+        const salt = wallet ? decode(wallet.salt) : new TextEncoder().encode('stickerchain_salt_2026');
+        const iv = wallet ? decode(wallet.iv) : new Uint8Array(12);
+        const encryptedBytes = decode(wallet?.ciphertext || encryptedBase64);
+        const aesKey = await getPasswordKey(password, salt);
         const decryptedBuffer = await window.crypto.subtle.decrypt(
             { name: "AES-GCM", iv: iv },
             aesKey,
@@ -120,8 +125,8 @@ export async function decryptPrivateKey(encryptedBase64, password) {
             true,
             ["sign"]
         );
-    } catch (e) {
-        throw new Error("Contraseña incorrecta o datos corruptos.");
+    } catch (cause) {
+        throw new Error("Contraseña incorrecta o datos corruptos.", { cause });
     }
 }
 

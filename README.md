@@ -1,5 +1,69 @@
 # INTEGRADOR-SD-y-PP-2026 - PROPUESTA
 ## StickerChain: Álbum de Figuritas Digital Descentralizado
+
+### Ejecutar en local con Docker Compose
+
+La demo usa un frontend, un coordinador NCT, el TRP, un minero CPU, Redis y RabbitMQ. Hace falta Docker Desktop en modo de contenedores Linux y PowerShell. Docker descarga y construye las imágenes en el primer arranque.
+
+1. Abrí Docker Desktop y comprobá que `docker version` muestre el servidor. Usá el siguiente bloque desde la raíz del repositorio para generar las credenciales locales una sola vez.
+
+   ```powershell
+   if (-not (Test-Path -LiteralPath .env.local)) {
+       @(
+           "RABBITMQ_PASSWORD=$([guid]::NewGuid().ToString('N'))"
+           "QR_SECRET_KEY=$([guid]::NewGuid().ToString('N'))$([guid]::NewGuid().ToString('N'))"
+       ) | Set-Content -Encoding ascii -LiteralPath .env.local
+   }
+   ```
+
+   `.env.local` está ignorado por Git. Conservá sus valores mientras uses los volúmenes locales, porque RabbitMQ inicializa la contraseña al crear su almacenamiento.
+
+2. Construí y arrancá los servicios con estos comandos.
+
+   ```powershell
+   docker compose --env-file .env.local up --build -d --wait
+   docker compose --env-file .env.local ps
+   ```
+
+3. Abrí [StickerChain](http://localhost:8080). La API tiene [Swagger](http://localhost:8000/docs) y el panel de [RabbitMQ](http://localhost:15672) usa el usuario `stickerchain` y la contraseña de `.env.local`. Si un puerto está ocupado, definí `STICKERCHAIN_PORT`, `NCT_PORT` o `RABBITMQ_UI_PORT` en el mismo archivo y usá el número elegido.
+
+4. Creá una billetera y ejecutá el emisor local para generar un código.
+
+   ```powershell
+   docker compose --env-file .env.local exec -T nct python Pilar2/generar_qr_valido.py
+   ```
+
+   En **Escanear Código**, pegá el JSON y pulsá **Canjear código**. Después de la confirmación, los 500 PTS quedan disponibles en la billetera. En **Abrir Sobres**, elegí cuántos querés abrir según tu saldo. Cada sobre cuesta 500 PTS y trae cinco figuritas. El bloque confirma el débito total y todas las figuritas de la compra.
+
+5. Para el mercado, abrí una segunda billetera en otro perfil de navegador. En la primera, entrá a **Intercambio**, escribí el alias de la segunda y pulsá **Ver sus repetidas**. Seleccioná una o más figuritas de cada lado y pulsá **Enviar oferta**. Las cantidades pueden ser distintas. Volvé a pulsar una figurita para quitarla de la selección. Podés alternar entre **Cuadrícula** y **Lista** sin perder la selección. En la segunda billetera, aceptá la oferta completa desde **Ofertas enviadas y recibidas**. Todas las transferencias quedan confirmadas juntas en un bloque. Desde el historial podés ir al álbum para ver las figuritas recibidas. Cada billetera conserva un ejemplar de cada figurita que entregó. El remitente puede cancelar una oferta pendiente y el destinatario puede rechazarla.
+
+   Si querés probar la interfaz con repetidas enseguida, podés cargar dos ejemplares de prueba para cada billetera local. Reemplazá los alias por los que acabás de crear. El coordinador mina esa carga antes de mostrar las figuritas.
+
+   ```powershell
+   Get-Content -Raw -Encoding UTF8 tests/test_local_flow.py | docker compose --env-file .env.local exec -T nct python -u - --seed-trade alias-a alias-b
+   ```
+
+   Agregá `--copies 4` al final del comando para cargar cuatro ejemplares en cada billetera y poder ofrecer tres de cada lado en una sola oferta.
+
+6. En **Live Market → Mis publicaciones**, elegí una repetida y publicala. Desde otra billetera, buscala en **Explorar**, seleccioná las repetidas que quieras dar a cambio y enviá la propuesta. Ambas billeteras pueden seguirla en **Propuestas**. El titular puede aceptar una sola propuesta por publicación. Al aceptarla, las demás se cancelan automáticamente y el intercambio ganador se confirma completo en un bloque. Si el titular retira la publicación, el ejemplar vuelve a sus repetidas y se cancelan las propuestas pendientes.
+
+La prueba de integración crea billeteras y figuritas de prueba con identificadores nuevos. Comprueba el canje, la compra, las recompensas y que las transferencias de cada intercambio se confirmen juntas, incluso cuando las cantidades son distintas.
+
+```powershell
+Get-Content -Raw -Encoding UTF8 tests/test_local_flow.py | docker compose --env-file .env.local exec -T nct python -u -
+```
+
+El primer comando muestra los registros recientes de minado. El segundo apaga la demo y conserva la cadena y las colas.
+
+```powershell
+docker compose --env-file .env.local logs --tail 50 nct trp worker-cpu
+docker compose --env-file .env.local down
+```
+
+#### Desarrollo del frontend
+
+Con el NCT local escuchando en `8000`, ejecutá `npm.cmd ci` y `npm.cmd run dev` desde `frontend`. Vite reenvía `/proxy-api` al NCT local. Si usaste un puerto alternativo como `18000`, configurá `$env:STICKERCHAIN_API_URL = 'http://127.0.0.1:18000'` antes de iniciar Vite. Ejecutá `npm.cmd run build` y `npm.cmd run lint` para comprobar el frontend.
+
 ### Descripción de la Propuesta
 StickerChain es una plataforma descentralizada diseñada para coleccionar e intercambiar figuritas digitales de eventos masivos (como un Mundial). El sistema reemplaza los servidores centrales tradicionales por una red blockchain, garantizando a los usuarios la propiedad absoluta de sus coleccionables y asegurando matemáticamente la escasez o "rareza" de las figuritas.
 
@@ -69,16 +133,12 @@ Para visualizar cómo el Nodo Coordinador de Tareas (NCT) gestiona los flujos, a
 El usuario compra una botella de gaseosa sponsor, escanea el código QR físico y la Tesorería de Recompensas le transfiere 500 PTS de regalo.
 
 **Escenario 2: Compra y Apertura del Sobre**
-El usuario decide usar sus puntos para abrir un sobre.
-
-*El Pago:* Transfiere 500 PTS a la Tesorería. El minero valida el pago.
-
-*La Apertura:* El Nodo Coordinador detecta el pago, ejecuta un algoritmo de probabilidad (RNG) y emite automáticamente 5 transacciones nuevas desde la Tesorería hacia el usuario. Cada transacción transfiere 1 FIG.
+El usuario elige cuántos sobres quiere abrir. El coordinador reserva 500 PTS por sobre y genera cinco figuritas por cada uno. El bloque confirma el débito y todas las transferencias de figuritas de la compra en una sola operación.
 
 **Escenario 3: Intercambio de Repetidas**
-Al usuario le tocó un "Dibu Martínez" repetido. Entra al Mercado P2P y acuerda cambiar su token repetido con un amigo por un "Cuti Romero".
+El usuario ofrece un «Dibu Martínez» y un «Rodrigo De Paul» repetidos a cambio de un «Cuti Romero».
 
-*Transacción:* El sistema encola ambas transferencias de 1 FIG de manera cruzada. El bloque solo se valida si ambos usuarios tienen la figurita en su inventario. El minero resuelve el bloque y ambas figuritas cambian de dueño en el mismo instante, evitando estafas.
+Al aceptar la oferta, el coordinador comprueba que los tres ejemplares siguen disponibles y que ambas billeteras conservan una copia de cada figurita que entregan. Después encola las tres transferencias de 1 FIG como una sola operación. El bloque confirma el intercambio completo.
 
 **Escenario 4: El Desafío Completado**
 El usuario pega su nuevo "Cuti Romero" y llena la hoja. El Coordinador detecta esto y dispara un contrato inteligente que premia al usuario transfiriendo una figurita exclusiva o 2000 PTS desde la Tesorería hacia su billetera.

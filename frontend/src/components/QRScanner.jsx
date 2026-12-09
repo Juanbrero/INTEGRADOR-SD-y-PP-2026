@@ -1,102 +1,56 @@
-import React, { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
-import { signTransaction } from '../utils/cryptoUtils';
+import { signedRequest, waitForConfirmation } from '../utils/api';
 import { Camera, CheckCircle, XCircle } from 'lucide-react';
 
-export default function QRScanner({ privateKeyHex, publicKeyPem, onSuccess }) {
+export default function QRScanner({ privateKey, publicKeyPem, onSuccess }) {
     const [scanState, setScanState] = useState('scanning'); // 'scanning', 'processing', 'success', 'error'
     const [message, setMessage] = useState('');
-    const [scannedData, setScannedData] = useState(null);
+    const [qrText, setQrText] = useState('');
+    const processing = useRef(false);
 
-    const baseUrl = import.meta.env.VITE_BACKEND_URL || '/proxy-api';
+    const handleQRData = useCallback(async (text) => {
+        if (processing.current) return;
+        processing.current = true;
+        setScanState('processing');
+        setMessage('Validando el código con el coordinador.');
+
+        let receipt;
+        try {
+            const qr = JSON.parse(text);
+            if (!qr?.nonce || !qr?.firma_hmac) throw new Error('El código QR tiene un formato inválido.');
+            receipt = await signedRequest('/smart_contracts/mint_points', privateKey, publicKeyPem, {
+                nonce: qr.nonce, firma_hmac: qr.firma_hmac,
+            });
+            setMessage(receipt.message);
+        } catch (err) {
+            setScanState('error');
+            setMessage(err instanceof SyntaxError ? 'Pegá el JSON completo del código QR.' : err.message);
+            return;
+        }
+
+        const confirmed = await waitForConfirmation(receipt.operation_id).catch(() => false);
+        setScanState(confirmed ? 'success' : 'pending');
+        setMessage(confirmed ? 'El bloque confirmó tus 500 PTS.' : 'El canje fue recibido y sigue pendiente de confirmación.');
+        if (confirmed) onSuccess?.();
+    }, [privateKey, publicKeyPem, onSuccess]);
 
     useEffect(() => {
-        // Inicializar el escáner si estamos en modo escaneo
         if (scanState !== 'scanning') return;
-
         const scanner = new Html5QrcodeScanner(
-            "reader",
-            { fps: 10, qrbox: { width: 250, height: 250 } },
-            /* verbose= */ false
+            'reader', { fps: 10, qrbox: { width: 250, height: 250 } }, false,
         );
-
-        scanner.render(onScanSuccess, onScanFailure);
-
-        function onScanSuccess(decodedText) {
-            scanner.clear(); // Detener la cámara al detectar un QR exitosamente
-            handleQRData(decodedText);
-        }
-
-        function onScanFailure(error) {
-            // Se ignora silenciosamente porque se dispara muchas veces por segundo buscando el QR
-        }
-
+        scanner.render(handleQRData, () => {});
         return () => {
-            scanner.clear().catch(err => console.error("Error limpiando scanner:", err));
+            scanner.clear().catch(err => console.error('Error cerrando el lector:', err));
         };
-    }, [scanState]);
-
-    const handleQRData = async (jsonString) => {
-        setScanState('processing');
-        setMessage('Cifrando y validando código QR con el Nodo Coordinador...');
-
-        try {
-            // 1. Parsear el QR físico
-            const qrData = JSON.parse(jsonString);
-            
-            if (!qrData.nonce || !qrData.firma_hmac) {
-                throw new Error("El código QR no tiene el formato correcto de StickerChain.");
-            }
-
-            setScannedData(qrData);
-
-            // 2. Armar el Payload y firmarlo con nuestra Billetera
-            const payload = {
-                nonce: qrData.nonce,
-                firma_hmac: qrData.firma_hmac
-            };
-            
-            const signature = await signTransaction(privateKeyHex, payload);
-
-            const requestBody = {
-                public_key: publicKeyPem,
-                payload: payload,
-                signature: signature
-            };
-
-            // 3. Consumir el contrato inteligente MINT_POINTS
-            const response = await fetch(`${baseUrl}/smart_contracts/mint_points`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(requestBody)
-            });
-
-            const data = await response.json();
-
-            if (!response.ok) {
-                throw new Error(data.detail || "Error al procesar el código QR.");
-            }
-
-            setScanState('success');
-            setMessage(data.message || '¡500 PTS reclamados exitosamente!');
-            
-            if (onSuccess) {
-                setTimeout(() => {
-                    onSuccess(); // Actualiza el dashboard después de unos segundos
-                }, 2500);
-            }
-
-        } catch (error) {
-            console.error("Error escaneando QR:", error);
-            setScanState('error');
-            setMessage(error.message || "Error desconocido al procesar el QR.");
-        }
-    };
+    }, [scanState, handleQRData]);
 
     const resetScanner = () => {
+        processing.current = false;
         setScanState('scanning');
         setMessage('');
-        setScannedData(null);
+        setQrText('');
     };
 
     return (
@@ -111,7 +65,18 @@ export default function QRScanner({ privateKeyHex, publicKeyPem, onSuccess }) {
             <div className="glass-panel" style={{ padding: '20px', minHeight: '350px', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
                 
                 {scanState === 'scanning' && (
-                    <div id="reader" style={{ width: '100%', overflow: 'hidden', borderRadius: '12px' }}></div>
+                    <>
+                        <div id="reader" style={{ width: '100%', overflow: 'hidden', borderRadius: '12px' }} />
+                        <form style={{ display: 'grid', gap: 8, marginTop: 16 }} onSubmit={event => {
+                            event.preventDefault();
+                            handleQRData(qrText);
+                        }}>
+                            <label htmlFor="qr-code-json">JSON del código QR</label>
+                            <textarea id="qr-code-json" className="glass-input" value={qrText}
+                                onChange={event => setQrText(event.target.value)} />
+                            <button className="glass-button" disabled={!qrText.trim()}>Canjear código</button>
+                        </form>
+                    </>
                 )}
 
                 {scanState === 'processing' && (
@@ -122,13 +87,13 @@ export default function QRScanner({ privateKeyHex, publicKeyPem, onSuccess }) {
                     </div>
                 )}
 
-                {scanState === 'success' && (
+                {(scanState === 'success' || scanState === 'pending') && (
                     <div className="animate-fade-in">
                         <CheckCircle size={80} color="#10b981" style={{ margin: '0 auto 20px' }} />
-                        <h3 style={{ color: '#10b981', fontSize: '1.5rem', marginBottom: '10px' }}>¡Transacción Aprobada!</h3>
+                        <h3 style={{ color: '#10b981', fontSize: '1.5rem', marginBottom: '10px' }}>{scanState === 'success' ? 'Canje confirmado' : 'Canje pendiente'}</h3>
                         <p>{message}</p>
                         <button onClick={resetScanner} className="glass-button" style={{ marginTop: '30px' }}>
-                            Escanear otro código
+                            Canjear otro código
                         </button>
                     </div>
                 )}

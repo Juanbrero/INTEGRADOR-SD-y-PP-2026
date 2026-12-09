@@ -1,38 +1,20 @@
-import hmac
-import hashlib
-import time
-import os
+"""Print a signed Sponsor QR payload for local redemption."""
 
-# Asegurate de que esto sea idéntico al QR_SECRET_KEY en nodo_coordinador.py
-SECRET_KEY = os.environ.get("QR_SECRET_KEY", "sdypp2026")
+import hashlib
+import hmac
+import json
+import os
+from uuid import uuid4
+
 
 def generar_qr_fisico():
-    """
-    Simula la impresión física de un QR en un paquete de figuritas.
-    Genera el JSON exacto que el celular del usuario leería al escanearlo.
-    """
-    # 1. Generamos un Nonce único basado en el timestamp actual
-    nonce = f"QR_{int(time.time() * 1000)}"
-    
-    # 2. Construimos el mensaje y lo firmamos con la llave del servidor
-    mensaje = f"{nonce}"
-    firma = hmac.new(SECRET_KEY.encode(), mensaje.encode(), hashlib.sha256).hexdigest()
-    
-    # 3. Este sería el string JSON que va impreso en código de barras bidimensional (QR)
-    json_para_enviar = {
-        "nonce": nonce,
-        "firma_hmac": firma
-    }
-    
-    print("\n==============================================")
-    print("🎟️  QR FÍSICO GENERADO EXITOSAMENTE 🎟️")
-    print("==============================================")
-    print(f"Envía este JSON exacto al endpoint /smart_contracts/mint_points:")
-    print("----------------------------------------------")
-    import json
-    print(json.dumps(json_para_enviar, indent=4))
-    print("----------------------------------------------")
-    print("TIP: Si lo envías dos veces, el Oráculo lo rechazará por Fraude (Doble Gasto).")
+    secret = os.environ.get("QR_SECRET_KEY")
+    if not secret:
+        raise SystemExit("Configurá QR_SECRET_KEY con la misma clave que usa el NCT.")
+    nonce = f"QR_{uuid4().hex}"
+    signature = hmac.new(secret.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+    return {"nonce": nonce, "firma_hmac": signature}
+
 
 if __name__ == "__main__":
-    generar_qr_fisico()
+    print(json.dumps(generar_qr_fisico()))

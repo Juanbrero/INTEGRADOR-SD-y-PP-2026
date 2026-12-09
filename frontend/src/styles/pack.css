@@ -5,7 +5,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 40px;
+  padding: clamp(14px, 4vw, 40px);
   background: rgba(20, 20, 30, 0.6);
   border-radius: 24px;
   backdrop-filter: blur(16px);
@@ -35,17 +35,53 @@
   text-align: center;
 }
 
+.pack-quantity {
+  display: grid;
+  grid-template-columns: auto 5rem;
+  align-items: center;
+  gap: 6px 12px;
+  margin-bottom: 20px;
+}
+
+.pack-quantity label {
+  font-weight: 600;
+}
+
+.pack-quantity input {
+  padding: 8px;
+  text-align: center;
+}
+
+.pack-quantity input[aria-invalid='true'] {
+  border-color: #f68b9b;
+}
+
+.pack-quantity p {
+  grid-column: 1 / -1;
+  color: #c3cddf;
+  font-size: .86rem;
+  text-align: center;
+}
+
 /* El Sobre (Holográfico) */
 .pack-wrapper {
   position: relative;
-  width: 260px;
-  height: 380px;
-  cursor: pointer;
+  width: min(100%, 260px);
+  aspect-ratio: 926 / 1184;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #f8fafc;
+  font: inherit;
   transform-style: preserve-3d;
   transition: transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.pack-wrapper:hover {
+.pack-wrapper:not(:disabled) {
+  cursor: pointer;
+}
+
+.pack-wrapper:not(:disabled):hover {
   transform: translateY(-10px) rotateY(15deg) scale(1.05);
 }
 
@@ -63,9 +99,8 @@
 
 .pack-front, .pack-back {
   position: absolute;
-  width: 100%;
-  height: 100%;
-  border-radius: 12px;
+  inset: 0;
+  border-radius: 6px;
   backface-visibility: hidden;
   box-shadow: 0 15px 35px rgba(0,0,0,0.5);
   display: flex;
@@ -75,9 +110,11 @@
   overflow: hidden;
 }
 
-.pack-front {
-  background: linear-gradient(135deg, #1E1E2F, #2D2D44);
-  border: 2px solid rgba(255, 215, 0, 0.4);
+.pack-front img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 /* Efecto Holográfico / Shiny */
@@ -104,49 +141,46 @@
   100% { transform: rotate(-45deg) translateY(100%); }
 }
 
-.pack-logo {
-  width: 120px;
-  height: auto;
-  margin-bottom: 20px;
-  filter: drop-shadow(0 0 10px rgba(255, 215, 0, 0.6));
-}
-
-.pack-price {
-  background: rgba(0,0,0,0.6);
-  padding: 8px 16px;
-  border-radius: 20px;
-  font-weight: bold;
-  color: #FFD700;
-  border: 1px solid #FFD700;
-  z-index: 2;
-}
-
 .pack-back {
   background: #1A1A2E;
   transform: rotateY(180deg);
   border: 2px solid rgba(255,255,255,0.1);
+  font-weight: 700;
 }
 
 /* Resultados (Las Cartas) */
-.cards-reveal-container {
+.pack-pager {
   display: flex;
   flex-wrap: wrap;
-  gap: 20px;
+  align-items: center;
   justify-content: center;
-  margin-top: 30px;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+}
+
+.pack-pager .glass-button {
+  padding-inline: 12px;
+}
+
+.pack-results-container {
+  --pack-columns: 5;
+  --pack-card-gap: clamp(8px, 1.5vw, 16px);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pack-card-gap);
+  justify-content: center;
+  width: 100%;
+  list-style: none;
   perspective: 1000px;
 }
 
 .card-item {
-  width: 180px;
-  height: 260px;
+  flex: 0 0 calc((100% + var(--pack-card-gap)) / var(--pack-columns) - var(--pack-card-gap));
+  min-width: 0;
   background: rgba(30, 30, 45, 0.8);
   border-radius: 12px;
-  padding: 15px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
   text-align: center;
   opacity: 0;
   transform: translateY(50px) rotateX(-20deg);
@@ -158,11 +192,10 @@
 }
 
 /* Delays para que las cartas salgan en cascada */
-.card-item:nth-child(1) { animation-delay: 1.0s; }
-.card-item:nth-child(2) { animation-delay: 1.2s; }
-.card-item:nth-child(3) { animation-delay: 1.4s; }
-.card-item:nth-child(4) { animation-delay: 1.6s; }
-.card-item:nth-child(5) { animation-delay: 1.8s; }
+.card-item:nth-child(2) { animation-delay: .1s; }
+.card-item:nth-child(3) { animation-delay: .2s; }
+.card-item:nth-child(4) { animation-delay: .3s; }
+.card-item:nth-child(5) { animation-delay: .4s; }
 
 @keyframes cardPop {
   to {
@@ -171,37 +204,71 @@
   }
 }
 
-.card-image-placeholder {
-  width: 100px;
-  height: 100px;
-  background: rgba(255,255,255,0.1);
-  border-radius: 50%;
-  margin-bottom: 15px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.pack-card-media {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 3 / 4;
+  background: #111725;
+}
+
+.pack-card-media img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.pack-card-placeholder {
   font-size: 2rem;
+}
+
+.pack-card-caption {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 9px 6px;
+  overflow-wrap: anywhere;
 }
 
 .card-name {
   font-weight: 700;
-  font-size: 1rem;
-  margin-bottom: 5px;
+  font-size: .92rem;
 }
 
 .card-team {
   font-size: 0.85rem;
   color: #A0AEC0;
-  margin-bottom: 10px;
 }
 
 .card-rarity {
+  margin-top: auto;
   font-size: 0.75rem;
   text-transform: uppercase;
   padding: 4px 8px;
   border-radius: 4px;
   font-weight: bold;
   letter-spacing: 1px;
+}
+
+@media (max-width: 820px) {
+  .pack-results-container { --pack-columns: 3; }
+}
+
+@media (max-width: 510px) {
+  .pack-results-container { --pack-columns: 2; }
+}
+
+@media screen and (max-height: 500px) and (orientation: landscape) {
+  .pack-results-container {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    padding: 8px 4px;
+  }
+
+  .card-item { flex-basis: 140px; }
 }
 
 /* Variaciones de Rareza */

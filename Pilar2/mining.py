@@ -1,0 +1,216 @@
+"""Durable mining queue and serial confirmation of complete operations."""
+
+import json
+import logging
+import os
+import sys
+import time
+from pathlib import Path
+from uuid import uuid4
+
+import pika
+import requests
+from redis.exceptions import RedisError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mining_protocol import MAX_NONCE, SOLUTIONS_QUEUE, candidate_digest, proof_hash
+
+logger = logging.getLogger(__name__)
+QUEUE = "ledger:pending"
+ACTIVE = "ledger:candidate"
+DIFFICULTY = "ledger:difficulty"
+RESERVED_POINTS = "ledger:reserved_points"
+RESERVED_STICKERS = "ledger:reserved_stickers"
+
+
+def operation_key(operation_id):
+    return f"operation:{operation_id}"
+
+
+def enqueue(pipe, transactions, *, points=None, stickers=(), offer_id=None):
+    """Stage all legs and reservations in the caller's transaction."""
+    operation_id = uuid4().hex
+    operation = dict(id=operation_id, transactions=transactions, points=points,
+                     stickers=stickers, offer_id=offer_id)
+    if points:
+        wallet, amount = points
+        pipe.hincrby(RESERVED_POINTS, wallet, amount)
+    if stickers:
+        pipe.hset(RESERVED_STICKERS, mapping=dict.fromkeys(stickers, operation_id))
+    pipe.rpush(QUEUE, json.dumps(operation))
+    pipe.set(operation_key(operation_id), json.dumps({"status": "pending"}))
+    return operation_id
+
+
+class Mining:
+    def __init__(self, db, trp_url, rabbit_url):
+        self.db = db
+        self.trp_url = trp_url
+        self.rabbit_url = rabbit_url
+        self.minimum = int(os.getenv("MIN_DIFFICULTY_LEN", "1"))
+        self.maximum = int(os.getenv("MAX_DIFFICULTY_LEN", "8"))
+        if not 1 <= self.minimum <= self.maximum <= 8:
+            raise ValueError("La dificultad debe estar entre 1 y 8")
+        self.initial = self.clamp(int(os.getenv("INITIAL_DIFFICULTY_LEN", "4")))
+        self.timeout = max(10, float(os.getenv("MINING_TIMEOUT_SECONDS", "25")))
+        self.fast = float(os.getenv("POW_TOO_FAST_SECONDS", "3"))
+        self.slow = float(os.getenv("POW_TOO_SLOW_SECONDS", "20"))
+
+    def clamp(self, difficulty):
+        return max(self.minimum, min(self.maximum, difficulty))
+
+    def next_candidate(self):
+        def prepare(pipe):
+            raw = pipe.get(ACTIVE)
+            active = json.loads(raw) if raw else None
+            now = time.time()
+            if active and active["deadline"] > now:
+                return None if active["published"] else active
+
+            operations = [json.loads(item) for item in pipe.lrange(QUEUE, 0, 4)]
+            if not operations:
+                return None
+            latest = self.db.get_latest_block()
+            difficulty = self.clamp(int(pipe.get(DIFFICULTY) or self.initial))
+            if active and active["published"]:
+                difficulty = self.clamp(difficulty - 1)
+                logger.info("Se reintenta el bloque %s con dificultad %s", latest["index"], difficulty)
+
+            block = {
+                "id": uuid4().hex,
+                "index": int(latest["index"]) + 1,
+                "previous_hash": latest["block_hash"],
+                "timestamp": int(now),
+                "transactions": [tx for item in operations for tx in item["transactions"]],
+                "difficulty_prefix": "0" * difficulty,
+            }
+            active = {
+                "block": block, "operations": operations, "started_at": now,
+                "deadline": now + self.timeout, "published": False,
+            }
+            pipe.multi()
+            pipe.set(ACTIVE, json.dumps(active))
+            pipe.set(DIFFICULTY, difficulty)
+            return active
+
+        return self.db.atomic(prepare)
+
+    def dispatch(self):
+        active = self.next_candidate()
+        if active is None:
+            return
+        block = active["block"]
+        response = requests.post(f"{self.trp_url}/mine", json={
+            "candidate_id": block["id"], "digest": candidate_digest(block),
+            "difficulty_prefix": block["difficulty_prefix"], "deadline": active["deadline"],
+        }, timeout=5)
+        response.raise_for_status()
+
+        def mark_published(pipe):
+            raw = pipe.get(ACTIVE)
+            if raw and json.loads(raw)["block"]["id"] == block["id"]:
+                active["published"] = True
+                pipe.multi()
+                pipe.set(ACTIVE, json.dumps(active))
+
+        self.db.atomic(mark_published)
+
+    def confirm(self, solution):
+        nonce = solution.get("nonce")
+        if type(nonce) is not int or not 0 <= nonce <= MAX_NONCE:
+            return False
+
+        def commit(pipe):
+            raw = pipe.get(ACTIVE)
+            if not raw:
+                return False
+            active = json.loads(raw)
+            block = active["block"]
+            if solution.get("candidate_id") != block["id"]:
+                return False
+
+            digest = candidate_digest(block)
+            block_hash = proof_hash(digest, nonce)
+            if block_hash != solution.get("hash") or not block_hash.startswith(block["difficulty_prefix"]):
+                return False
+            latest = self.db.get_latest_block()
+            if block["index"] != int(latest["index"]) + 1 or block["previous_hash"] != latest["block_hash"]:
+                return False
+
+            operations = active["operations"]
+            offers = {
+                item["offer_id"]: json.loads(pipe.get(f"swap_offer:{item['offer_id']}"))
+                for item in operations if item["offer_id"]
+            }
+            difficulty = len(block["difficulty_prefix"])
+            duration = time.time() - active["started_at"]
+            difficulty += (duration < self.fast) - (duration > self.slow)
+            pipe.multi()
+            self.db.save_block(pipe, dict(
+                block, nonce=nonce, block_hash=block_hash, digest=digest,
+                transactions=json.dumps(block["transactions"]),
+            ))
+            for item in operations:
+                if item["points"]:
+                    wallet, amount = item["points"]
+                    pipe.hincrby(RESERVED_POINTS, wallet, -amount)
+                if item["stickers"]:
+                    pipe.hdel(RESERVED_STICKERS, *item["stickers"])
+                if item["offer_id"]:
+                    offer = offers[item["offer_id"]]
+                    offer.update(estado="CONFIRMADA", block_index=block["index"])
+                    pipe.set(f"swap_offer:{item['offer_id']}", json.dumps(offer))
+                pipe.set(operation_key(item["id"]), json.dumps({
+                    "status": "confirmed", "block_index": block["index"], "block_hash": block_hash,
+                }))
+            pipe.ltrim(QUEUE, len(operations), -1)
+            pipe.delete(ACTIVE)
+            pipe.set(DIFFICULTY, self.clamp(difficulty))
+            return True
+
+        confirmed = self.db.atomic(commit)
+        if confirmed:
+            logger.info("Bloque confirmado con nonce %s", nonce)
+        return confirmed
+
+    def dispatch_loop(self, stop, is_leader):
+        while not stop.wait(0.5):
+            if is_leader():
+                try:
+                    self.dispatch()
+                except (requests.RequestException, RedisError, OSError) as exc:
+                    logger.warning("El bloque queda pendiente de envío al TRP: %s", type(exc).__name__)
+
+    def join_loop(self, stop, is_leader):
+        while not stop.is_set():
+            if not is_leader():
+                stop.wait(1)
+                continue
+            connection = None
+            try:
+                connection = pika.BlockingConnection(pika.URLParameters(self.rabbit_url))
+                channel = connection.channel()
+                channel.queue_declare(queue=SOLUTIONS_QUEUE, durable=True)
+                channel.basic_qos(prefetch_count=1)
+
+                def receive(ch, method, properties, body):
+                    if not is_leader():
+                        ch.basic_nack(method.delivery_tag, requeue=True)
+                        return
+                    try:
+                        solution = json.loads(body)
+                        if isinstance(solution, dict):
+                            self.confirm(solution)
+                    except (ValueError, UnicodeError):
+                        pass
+                    ch.basic_ack(method.delivery_tag)
+
+                channel.basic_consume(SOLUTIONS_QUEUE, receive)
+                while is_leader() and not stop.is_set():
+                    connection.process_data_events(time_limit=1)
+            except (pika.exceptions.AMQPError, RedisError, OSError) as exc:
+                logger.warning("Conexión del NCT a RabbitMQ o Redis interrumpida: %s", type(exc).__name__)
+                stop.wait(2)
+            finally:
+                if connection and connection.is_open:
+                    connection.close()

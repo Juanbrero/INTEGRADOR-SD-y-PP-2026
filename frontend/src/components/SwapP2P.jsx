@@ -1,163 +1,209 @@
-import React, { useState } from 'react';
-import { signTransaction } from '../utils/cryptoUtils';
-import { ArrowRightLeft, Search, User } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRightLeft, Grid2X2, List, Search } from 'lucide-react';
+import { request, signedRequest } from '../utils/api';
+import { TradeBoard, TradeHistory, TradeSelection } from './TradePanels';
 
-export default function SwapP2P({ figuritas, privateKeyHex, publicKeyPem, onSuccess }) {
-    const [aliasB, setAliasB] = useState('');
-    const [figGive, setFigGive] = useState('');
-    const [figReceive, setFigReceive] = useState('');
-    const [status, setStatus] = useState({ type: '', message: '' });
-    const [loading, setLoading] = useState(false);
+const getTradable = (address, signal) =>
+    request(`/wallet/tradable?address=${encodeURIComponent(address)}`, { signal }).then(data => data.figuritas);
 
-    const baseUrl = import.meta.env.VITE_BACKEND_URL || '/proxy-api';
+function toggleSticker(selected, id) {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+}
 
-    const handleSwap = async (e) => {
-        e.preventDefault();
-        setLoading(true);
-        setStatus({ type: 'info', message: 'Iniciando intercambio en la Blockchain...' });
+export default function SwapP2P({ address, privateKey, publicKeyPem, onBack, onOpenAlbum }) {
+    const [alias, setAlias] = useState('');
+    const [contact, setContact] = useState(null);
+    const [ownCards, setOwnCards] = useState(null);
+    const [partnerCards, setPartnerCards] = useState(null);
+    const [offered, setOffered] = useState(() => new Set());
+    const [wanted, setWanted] = useState(() => new Set());
+    const [offers, setOffers] = useState([]);
+    const [catalogue, setCatalogue] = useState({});
+    const [view, setView] = useState('grid');
+    const [message, setMessage] = useState('');
+    const [error, setError] = useState('');
+    const [refreshError, setRefreshError] = useState('');
+    const [busy, setBusy] = useState(false);
+    const previousRequest = useRef(null);
+    const loadVersion = useRef(0);
+    const peerAddress = contact?.address;
 
+    useEffect(() => {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        const controller = new AbortController();
+        request('/album_template', { signal: controller.signal })
+            .then(data => setCatalogue(data.equipos))
+            .catch(() => {}); // Las figuritas también se pueden seleccionar por nombre.
+        return () => controller.abort();
+    }, []);
+
+    const load = useCallback(async (signal) => {
+        const sequence = ++loadVersion.current;
+        const [inbox, own, peer] = await Promise.all([
+            signedRequest('/smart_contracts/list_swap_offers', privateKey, publicKeyPem, { action: 'list_swap_offers' }),
+            getTradable(address, signal),
+            peerAddress ? getTradable(peerAddress, signal) : null,
+        ]);
+        if (signal?.aborted || sequence !== loadVersion.current) return;
+        setOffers(inbox.ofertas);
+        setOwnCards(own);
+        if (peer) setPartnerCards({ address: peerAddress, cards: peer });
+        setRefreshError('');
+    }, [address, privateKey, publicKeyPem, peerAddress]);
+
+    useEffect(() => {
+        if (!address) return;
+        const controller = new AbortController();
+        let timer;
+        const poll = async () => {
+            try {
+                await load(controller.signal);
+            } catch (err) {
+                if (!controller.signal.aborted) setRefreshError(err.message);
+            } finally {
+                if (!controller.signal.aborted) timer = setTimeout(poll, 3000);
+            }
+        };
+        timer = setTimeout(poll, 0);
+        return () => {
+            controller.abort();
+            clearTimeout(timer);
+        };
+    }, [address, load]);
+
+    const theirCards = partnerCards?.address === peerAddress ? partnerCards?.cards : null;
+    const offeredCards = (ownCards ?? []).filter(card => offered.has(card.fig_id));
+    const wantedCards = (theirCards ?? []).filter(card => wanted.has(card.fig_id));
+    const selectionChanged = offered.size !== offeredCards.length || wanted.size !== wantedCards.length;
+    const canSend = Boolean(contact && offeredCards.length && wantedCards.length && !selectionChanged);
+
+    const run = async action => {
+        setBusy(true);
+        setError('');
+        setMessage('');
         try {
-            if (!aliasB || !figGive || !figReceive) {
-                throw new Error("Por favor completa todos los campos.");
-            }
-
-            // Validar que realmente posee la figurita que quiere entregar
-            const poseeFigurita = figuritas.find(f => f.fig_id === figGive || f.jugador === figGive);
-            if (!poseeFigurita) {
-                throw new Error("No posees la figurita que intentas entregar.");
-            }
-
-            const payload = {
-                usuario_b: aliasB, // El backend ahora acepta el Alias directamente y lo resuelve
-                fig_x: figGive,
-                fig_y: figReceive
-            };
-
-            const signature = await signTransaction(privateKeyHex, payload);
-
-            const response = await fetch(`${baseUrl}/smart_contracts/swap_stickers`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    public_key: publicKeyPem,
-                    payload: payload,
-                    signature: signature
-                })
-            });
-
-            const data = await response.json();
-
-            if (!response.ok) {
-                throw new Error(data.detail || "Error en el intercambio.");
-            }
-
-            setStatus({ type: 'success', message: '¡Intercambio realizado exitosamente!' });
-            
-            if (onSuccess) {
-                setTimeout(() => {
-                    onSuccess();
-                }, 2000);
-            }
-
-        } catch (error) {
-            setStatus({ type: 'error', message: error.message });
+            await action();
+        } catch (err) {
+            setError(err.message);
+        } finally {
+            setBusy(false);
         }
-        
-        setLoading(false);
     };
 
-    // Obtener figuritas únicas para el select (para no mostrar repetidas)
-    const figuritasUnicas = [];
-    const idsVistos = new Set();
-    figuritas.forEach(f => {
-        if (!idsVistos.has(f.jugador)) {
-            idsVistos.add(f.jugador);
-            figuritasUnicas.push(f);
+    const lookup = event => {
+        event.preventDefault();
+        run(async () => {
+            const query = alias.trim();
+            const { wallet_id } = await request(`/wallet/resolve_alias?alias=${encodeURIComponent(query)}`);
+            if (wallet_id === address) throw new Error('Elegí otra billetera para el intercambio.');
+            const cards = await getTradable(wallet_id);
+            setContact({ alias: query, address: wallet_id });
+            setPartnerCards({ address: wallet_id, cards });
+        });
+    };
+
+    const submit = () => run(async () => {
+        if (!canSend) return;
+        const offeredIds = offeredCards.map(card => card.fig_id).sort();
+        const wantedIds = wantedCards.map(card => card.fig_id).sort();
+        const selection = JSON.stringify([contact.address, offeredIds, wantedIds]);
+        if (previousRequest.current?.selection !== selection) {
+            previousRequest.current = { selection, id: crypto.randomUUID() };
         }
+        await signedRequest('/smart_contracts/create_swap_offer', privateKey, publicKeyPem, {
+            action: 'create_swap_offer', usuario_b: contact.alias,
+            fig_x: offeredIds, fig_y: wantedIds, request_id: previousRequest.current.id,
+        });
+        previousRequest.current = null;
+        setMessage(`Oferta enviada a ${contact.alias}. Está pendiente de su respuesta.`);
+        setOffered(new Set());
+        setWanted(new Set());
+        await load();
     });
 
+    const respond = (offerId, action) => run(async () => {
+        const offer = await signedRequest('/smart_contracts/respond_swap_offer', privateKey, publicKeyPem, {
+            action, offer_id: offerId,
+        });
+        setOffers(previous => previous.map(item => item.offer_id === offerId ? offer : item));
+        await load();
+    });
+
+    const peerTitle = contact ? `Repetidas de ${contact.alias}` : 'Repetidas de la otra billetera';
+    const peerEmptyText = contact
+        ? 'Esta billetera no tiene repetidas disponibles.'
+        : 'Buscá una billetera por alias para ver qué figuritas puede ofrecer.';
+
     return (
-        <div style={{ marginTop: '30px', maxWidth: '600px', margin: '30px auto 0' }}>
-            <h2 style={{ fontSize: '2rem', marginBottom: '20px', color: 'var(--primary)', textAlign: 'center' }}>
-                <ArrowRightLeft size={28} style={{ verticalAlign: 'middle', marginRight: '10px' }} />
-                Mercado de Intercambio
-            </h2>
-            <p style={{ color: 'var(--text-muted)', textAlign: 'center', marginBottom: '30px' }}>
-                Cambiá figuritas repetidas con otros coleccionistas de forma directa y segura.
-            </p>
+        <section className="swap-market" aria-labelledby="swap-title">
+            <header className="swap-header">
+                <button type="button" className="glass-button swap-button swap-button--secondary" onClick={onBack}>
+                    <ArrowLeft size={17} aria-hidden="true" /> Volver
+                </button>
+                <h1 id="swap-title"><ArrowRightLeft size={25} aria-hidden="true" /> Mercado P2P</h1>
+            </header>
 
-            <form onSubmit={handleSwap} className="glass-panel animate-fade-in swap-form-container" style={{ padding: '30px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                
-                {/* Destinatario */}
-                <div>
-                    <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>
-                        <User size={16} style={{ verticalAlign: 'middle', marginRight: '5px' }} />
-                        Alias del Coleccionista
-                    </label>
-                    <input 
-                        type="text" 
-                        placeholder="Ej: Naiara, Ale, etc..."
-                        value={aliasB}
-                        onChange={(e) => setAliasB(e.target.value)}
-                        className="glass-input"
-                        style={{ width: '100%', padding: '12px', borderRadius: '8px', background: 'rgba(255,255,255,0.05)', border: '1px solid var(--glass-border)', color: 'white' }}
-                    />
-                </div>
-
-                <div style={{ display: 'flex', gap: '15px', alignItems: 'center' }}>
-                    {/* Figurita a Entregar */}
-                    <div style={{ flex: 1 }}>
-                        <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Figurita que entregás</label>
-                        <select 
-                            value={figGive}
-                            onChange={(e) => setFigGive(e.target.value)}
-                            className="glass-input"
-                            style={{ width: '100%', padding: '12px', borderRadius: '8px', background: 'rgba(0,0,0,0.5)', border: '1px solid var(--glass-border)', color: 'white' }}
-                        >
-                            <option value="">Seleccioná una...</option>
-                            {figuritasUnicas.map((fig, idx) => (
-                                <option key={idx} value={fig.fig_id}>{fig.jugador} ({fig.equipo})</option>
-                            ))}
-                        </select>
+            <div className="glass-panel swap-toolbar">
+                <form onSubmit={lookup} className="swap-search">
+                    <label htmlFor="swap-alias">Alias de la otra billetera</label>
+                    <div className="swap-search-controls">
+                        <input id="swap-alias" className="glass-input" value={alias} disabled={busy}
+                            onChange={event => {
+                                setAlias(event.target.value);
+                                setContact(null);
+                                setPartnerCards(null);
+                                setWanted(new Set());
+                            }} />
+                        <button type="submit" className="glass-button swap-button" disabled={busy || !address || !alias.trim()}>
+                            <Search size={16} aria-hidden="true" /> Ver sus repetidas
+                        </button>
                     </div>
-
-                    <ArrowRightLeft size={24} color="var(--primary)" style={{ marginTop: '25px' }} />
-
-                    {/* Figurita a Recibir */}
-                    <div style={{ flex: 1 }}>
-                        <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Figurita que querés</label>
-                        <input 
-                            type="text" 
-                            placeholder="Ej: Messi, Mbappe..."
-                            value={figReceive}
-                            onChange={(e) => setFigReceive(e.target.value)}
-                            className="glass-input"
-                            style={{ width: '100%', padding: '12px', borderRadius: '8px', background: 'rgba(255,255,255,0.05)', border: '1px solid var(--glass-border)', color: 'white' }}
-                        />
-                    </div>
+                </form>
+                <div className="swap-view" role="group" aria-label="Vista de figuritas">
+                    <button type="button" className="swap-view-button" aria-pressed={view === 'grid'} onClick={() => setView('grid')}>
+                        <Grid2X2 size={17} aria-hidden="true" /> Cuadrícula
+                    </button>
+                    <button type="button" className="swap-view-button" aria-pressed={view === 'list'} onClick={() => setView('list')}>
+                        <List size={17} aria-hidden="true" /> Lista
+                    </button>
                 </div>
+            </div>
 
-                {status.message && (
-                    <div style={{ 
-                        padding: '10px', 
-                        borderRadius: '8px', 
-                        textAlign: 'center',
-                        background: status.type === 'error' ? 'rgba(239, 68, 68, 0.2)' : status.type === 'success' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(59, 130, 246, 0.2)',
-                        color: status.type === 'error' ? '#fca5a5' : status.type === 'success' ? '#6ee7b7' : '#93c5fd'
-                    }}>
-                        {status.message}
+            <div className="swap-boards">
+                <TradeBoard title="Tus repetidas" action="Ofrecer" cards={ownCards} catalogue={catalogue} view={view}
+                    emptyText={ownCards ? 'No tenés repetidas disponibles. Tus ejemplares únicos siguen en Mi Álbum.' : 'Cargando tus repetidas…'}
+                    selected={offered} onSelect={id => setOffered(previous => toggleSticker(previous, id))} disabled={busy} />
+                <TradeBoard title={peerTitle} action="Pedir" cards={theirCards} catalogue={catalogue} view={view}
+                    emptyText={peerEmptyText} selected={wanted} onSelect={id => setWanted(previous => toggleSticker(previous, id))} disabled={busy} />
+            </div>
+
+            <div className="glass-panel swap-checkout">
+                <div className="swap-selection" aria-live="polite">
+                    <TradeSelection title="Ofrecés" cards={offeredCards} emptyText="Elegí tus repetidas" />
+                    <ArrowRightLeft size={20} aria-hidden="true" />
+                    <TradeSelection title="Pedís" cards={wantedCards} emptyText="Elegí repetidas del otro lado" />
+                </div>
+                <button type="button" className="glass-button swap-button" onClick={submit}
+                    disabled={busy || !canSend}>Enviar oferta</button>
+                {selectionChanged && (
+                    <div className="swap-selection-warning">
+                        <p role="status">Algunos ejemplares seleccionados ya no están disponibles.</p>
+                        <button className="glass-button swap-button swap-button--secondary" type="button" disabled={busy}
+                            onClick={() => {
+                                setOffered(new Set(offeredCards.map(card => card.fig_id)));
+                                setWanted(new Set(wantedCards.map(card => card.fig_id)));
+                            }}>Quitar los no disponibles</button>
                     </div>
                 )}
+            </div>
+            {message && <p className="swap-notice" role="status">{message}</p>}
+            {(error || refreshError) && <p className="swap-error" role="alert">{error || refreshError}</p>}
 
-                <button 
-                    type="submit" 
-                    className="glass-button" 
-                    disabled={loading}
-                    style={{ marginTop: '10px', padding: '15px', fontSize: '1.1rem', background: 'var(--primary)' }}
-                >
-                    {loading ? 'Procesando Swap...' : 'Confirmar Intercambio P2P'}
-                </button>
-            </form>
-        </div>
+            <TradeHistory offers={offers} address={address} disabled={busy || !address}
+                onRefresh={() => run(() => load())} onRespond={respond} onOpenAlbum={onOpenAlbum} />
+        </section>
     );
 }

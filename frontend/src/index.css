@@ -135,19 +135,32 @@ h1, h2, h3, h4, h5, h6 {
   padding: 20px;
 }
 
-.top-nav {
+.site-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 15px 20px;
-  margin-bottom: 30px;
-  position: sticky;
-  top: 10px;
-  z-index: 50;
+  gap: 12px;
+  padding: 14px clamp(12px, 2.5vw, 28px);
+}
+
+.header-wallet {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: clamp(8px, 2vw, 15px);
+  min-width: 0;
+  color: #d5e3f1;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.header-wallet .glass-button {
+  padding: 6px 12px;
+  font-size: 12px;
 }
 
 .nav-brand {
-  font-size: 1.5rem;
+  font-size: clamp(1rem, 3.6vw, 1.5rem);
   font-weight: 900;
   background: linear-gradient(to right, #3b82f6, #8b5cf6);
   -webkit-background-clip: text;
@@ -193,12 +206,6 @@ h1, h2, h3, h4, h5, h6 {
     padding: 10px;
   }
   
-  .top-nav {
-    padding: 5px 10px;
-    margin-bottom: 15px;
-    position: static; /* Quitar sticky para ahorrar espacio */
-  }
-
   /* Dashboard Action Grid a fila compacta */
   .dashboard-action-grid {
     display: flex !important;
@@ -223,22 +230,6 @@ h1, h2, h3, h4, h5, h6 {
   .action-card svg {
     width: 24px;
     height: 24px;
-  }
-
-  /* Pack Opener 3D Layout */
-  .pack-results-container {
-    display: flex !important;
-    flex-wrap: nowrap !important;
-    overflow-x: auto;
-    justify-content: flex-start !important;
-    padding: 10px 0;
-  }
-  
-  /* Escalar cartas 3D a un 60% para que quepan */
-  .card-item {
-    height: 220px !important;
-    width: 150px !important;
-    flex-shrink: 0;
   }
 
   /* Scanner QR Restricción de Altura */

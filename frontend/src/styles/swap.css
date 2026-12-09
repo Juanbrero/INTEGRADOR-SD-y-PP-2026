@@ -1,0 +1,403 @@
+.swap-market {
+  width: min(100%, 980px);
+  margin-inline: auto;
+  display: grid;
+  gap: 14px;
+}
+
+.swap-header,
+.swap-toolbar,
+.swap-checkout,
+.swap-board-heading,
+.swap-history-heading,
+.swap-offer-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.swap-header {
+  justify-content: flex-start;
+  gap: clamp(12px, 2.5vw, 24px);
+}
+
+.swap-header h1 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: clamp(1.4rem, 4vw, 2rem);
+}
+
+.swap-header h1 svg {
+  color: #a9ccff;
+}
+
+.swap-toolbar,
+.swap-checkout,
+.swap-board,
+.swap-offer {
+  padding: clamp(13px, 2.2vw, 20px);
+}
+
+.swap-toolbar {
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+
+.swap-search {
+  flex: 1 1 410px;
+  display: grid;
+  gap: 7px;
+}
+
+.swap-search label {
+  font-weight: 600;
+  font-size: .9rem;
+}
+
+.swap-search-controls {
+  display: flex;
+  gap: 8px;
+}
+
+.swap-search-controls input {
+  min-width: 0;
+}
+
+.swap-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 42px;
+  padding: 8px 13px;
+  white-space: nowrap;
+}
+
+.swap-button--secondary {
+  background: #233654;
+}
+
+.swap-view {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: #111f34;
+  border: 1px solid #344762;
+  border-radius: 9px;
+  padding: 3px;
+}
+
+.swap-view-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #c6d2e3;
+  font: inherit;
+  font-size: .8rem;
+  cursor: pointer;
+}
+
+.swap-view-button:hover,
+.swap-view-button[aria-pressed='true'] {
+  background: #2b4973;
+  color: #fff;
+}
+
+.swap-boards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.swap-board {
+  min-width: 0;
+}
+
+.swap-board-heading {
+  align-items: baseline;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #344762;
+}
+
+.swap-board-heading h2,
+.swap-history-heading h2 {
+  font-size: 1.2rem;
+  overflow-wrap: anywhere;
+}
+
+.swap-board-heading span,
+.swap-empty {
+  color: #c0cde1;
+  font-size: .86rem;
+}
+
+.swap-empty {
+  padding-block: 9px;
+}
+
+.swap-cards {
+  display: grid;
+  gap: 9px;
+  max-height: 30rem;
+  overflow-y: auto;
+  padding: 3px;
+  list-style: none;
+}
+
+.swap-cards--grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 112px), 1fr));
+}
+
+.swap-card {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border: 2px solid #a8bbd5;
+  border-radius: 9px;
+  background: #e9eef6;
+  color: #152a44;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.swap-card:hover {
+  border-color: #4d96ef;
+}
+
+.swap-card[aria-pressed='true'] {
+  border-color: #1b72e6;
+  background: #d4e6ff;
+  outline: 2px solid #8abeff;
+}
+
+.swap-market button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.swap-card-art {
+  position: relative;
+  display: block;
+  aspect-ratio: 3 / 4;
+  background: #ced9e9;
+}
+
+.swap-card-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.swap-card-art--group img {
+  object-fit: contain;
+}
+
+.swap-card-check {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #155fc1;
+  color: #fff;
+}
+
+.swap-card-caption {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  padding: 6px 7px;
+  font-size: .8rem;
+  overflow-wrap: anywhere;
+}
+
+.swap-card-caption small {
+  color: #344d6d;
+  font-size: .72rem;
+}
+
+.swap-cards--list .swap-card {
+  grid-template: auto / 39px minmax(0, 1fr);
+  align-items: center;
+}
+
+.swap-cards--list .swap-card-check {
+  top: 2px;
+  right: 2px;
+  width: 19px;
+}
+
+.swap-checkout {
+  flex-wrap: wrap;
+}
+
+.swap-selection,
+.swap-offer-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(8px, 2.2vw, 18px);
+  overflow-wrap: anywhere;
+}
+
+.swap-selection {
+  flex: 1 1 330px;
+}
+
+.swap-card-summary {
+  display: grid;
+  align-self: start;
+  gap: 5px;
+}
+
+.swap-card-summary ul {
+  display: grid;
+  gap: 7px;
+  list-style: none;
+}
+
+.swap-card-summary small {
+  display: block;
+  margin-top: 2px;
+}
+
+.swap-card-summary span,
+.swap-card-summary small {
+  font-size: .8rem;
+  color: #c0cde1;
+}
+
+.swap-selection-warning {
+  display: flex;
+  flex: 0 0 100%;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding-top: 8px;
+  border-top: 1px solid #344762;
+  color: #ffdfa5;
+  font-size: .88rem;
+}
+
+.swap-notice,
+.swap-error {
+  padding: 10px 13px;
+  border-radius: 8px;
+  font-size: .9rem;
+}
+
+.swap-notice {
+  color: #c5f9e3;
+  background: #173b34;
+}
+
+.swap-error {
+  color: #ffd2d2;
+  background: #562832;
+}
+
+.swap-history {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.swap-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-block: 5px;
+  color: #c0cde1;
+  font-size: .85rem;
+}
+
+.swap-offer-heading small {
+  color: #a9ccff;
+}
+
+.swap-offer {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+
+.swap-offer-heading,
+.swap-offer-pair {
+  width: 100%;
+}
+
+.swap-offer-heading {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.swap-offer-heading h3 {
+  font-size: 1.05rem;
+}
+
+.swap-offer-status {
+  align-self: flex-start;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #35425a;
+  color: #eef3ff;
+  font-size: .78rem;
+  font-weight: 700;
+}
+
+.swap-offer-status--confirmada {
+  background: #173e36;
+  color: #c5f9e3;
+}
+
+.swap-offer-status--en_minado,
+.swap-offer-status--pendiente {
+  background: #4c391f;
+  color: #ffdfa5;
+}
+
+.swap-offer-pair {
+  padding: 11px;
+  border-radius: 8px;
+  background: #142138;
+}
+
+.swap-offer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 620px) {
+  .swap-boards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .swap-search-controls {
+    flex-wrap: wrap;
+  }
+
+  .swap-search-controls .swap-button,
+  .swap-checkout > .swap-button {
+    width: 100%;
+  }
+}

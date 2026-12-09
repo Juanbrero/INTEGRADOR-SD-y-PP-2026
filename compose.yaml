@@ -1,0 +1,94 @@
+name: stickerchain-local
+
+x-rabbit-environment: &rabbit-environment
+  RABBITMQ_URL: amqp://stickerchain:${RABBITMQ_PASSWORD:?Generá .env.local de acuerdo al README}@rabbitmq:5672
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: [redis-server, --appendonly, 'yes']
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    hostname: stickerchain-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: stickerchain
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Generá .env.local de acuerdo al README}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    ports:
+      - '127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672'
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, check_port_connectivity]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  trp:
+    build:
+      context: .
+      dockerfile: Pilar3/apps/Dockerfile.trp
+    environment:
+      <<: *rabbit-environment
+      NUM_CHUNKS: '4'
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  worker-cpu:
+    build:
+      context: .
+      dockerfile: Pilar3/apps/Dockerfile.worker-cpu
+    environment: *rabbit-environment
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  nct:
+    build:
+      context: .
+      dockerfile: Pilar3/apps/Dockerfile.nct
+    hostname: nct-0
+    environment:
+      <<: *rabbit-environment
+      REDIS_HOST: redis
+      TRP_URL: http://trp:8001
+      PEERS: ''
+      QR_SECRET_KEY: ${QR_SECRET_KEY:?Generá .env.local de acuerdo al README}
+      INITIAL_DIFFICULTY_LEN: '1'
+      MIN_DIFFICULTY_LEN: '1'
+      MAX_DIFFICULTY_LEN: '1'
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      trp:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${NCT_PORT:-8000}:8000'
+
+  frontend:
+    build:
+      context: frontend
+      args:
+        NGINX_CONFIG: nginx.local.conf
+    ports:
+      - '127.0.0.1:${STICKERCHAIN_PORT:-8080}:80'
+    healthcheck:
+      interval: 5s
+    depends_on:
+      nct:
+        condition: service_healthy
+        restart: true
+
+volumes:
+  redis-data:
+  rabbitmq-data:

@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { deriveAddress } from '../utils/cryptoUtils';
-import { Coins, BookOpen, PackageOpen, QrCode, RefreshCcw, ArrowRightLeft, ArrowLeft } from 'lucide-react';
+import { request } from '../utils/api';
+import { Coins, BookOpen, PackageOpen, QrCode, RefreshCcw, ArrowRightLeft, ArrowLeft, Store } from 'lucide-react';
 import PackOpener from './PackOpener';
 import QRScanner from './QRScanner';
 import Album from './Album';
 import SwapP2P from './SwapP2P';
+import LiveMarket from './LiveMarket';
 
 export default function Dashboard({ wallet }) {
     const [balanceData, setBalanceData] = useState(null);
@@ -12,55 +14,64 @@ export default function Dashboard({ wallet }) {
     const [error, setError] = useState('');
     const [address, setAddress] = useState('');
     const [activeView, setActiveView] = useState('home'); // 'home', 'pack_opener'
+    const [albumTeam, setAlbumTeam] = useState(null);
 
-    const fetchBalance = async () => {
-        setLoading(true);
-        setError('');
+    const fetchBalance = useCallback(async (quiet = false) => {
+        if (!quiet) setLoading(true);
         try {
             const derivedAddr = await deriveAddress(wallet.publicKeyPem);
+            const data = await request(`/wallet/balance?address=${encodeURIComponent(derivedAddr)}`);
             setAddress(derivedAddr);
-
-            const baseUrl = import.meta.env.VITE_BACKEND_URL || '/proxy-api';
-            const response = await fetch(`${baseUrl}/wallet/balance?address=${derivedAddr}`);
-            
-            if (!response.ok) {
-                throw new Error("No se pudo conectar con el Nodo Coordinador.");
-            }
-            
-            const data = await response.json();
             setBalanceData(data.estado);
+            setError('');
         } catch (err) {
-            setError(err.message);
+            if (!quiet) setError(err.message);
+        } finally {
+            if (!quiet) setLoading(false);
         }
-        setLoading(false);
-    };
+    }, [wallet.publicKeyPem]);
 
-    const registerAlias = async () => {
-        try {
-            const baseUrl = import.meta.env.VITE_BACKEND_URL || '/proxy-api';
-            const { signTransaction } = await import('../utils/cryptoUtils');
-            
-            const payload = { alias: wallet.alias };
-            const signature = await signTransaction(wallet.privateKeyHex, payload);
-            
-            await fetch(`${baseUrl}/wallet/register_alias`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    public_key: wallet.publicKeyPem,
-                    payload: payload,
-                    signature: signature
-                })
-            });
-        } catch (err) {
-            console.error("Error registrando alias:", err);
-        }
-    };
-
+    const refreshBalance = useCallback(() => fetchBalance(), [fetchBalance]);
     useEffect(() => {
-        fetchBalance();
-        registerAlias();
-    }, [wallet]);
+        const first = setTimeout(() => fetchBalance(), 0);
+        const interval = setInterval(() => fetchBalance(true), 5000);
+        return () => {
+            clearTimeout(first);
+            clearInterval(interval);
+        };
+    }, [fetchBalance]);
+
+    const openAlbum = (team = null) => {
+        setAlbumTeam(team);
+        setActiveView('album');
+        refreshBalance();
+    };
+
+    if (activeView === 'album') {
+        return (
+            <Album
+                figuritas={balanceData?.figuritas_poseidas || []}
+                privateKey={wallet.privateKey}
+                publicKeyPem={wallet.publicKeyPem}
+                onRewardClaimed={refreshBalance}
+                onBack={() => setActiveView('home')}
+                initialTeam={albumTeam}
+            />
+        );
+    }
+
+    if (activeView === 'swap' || activeView === 'live-market') {
+        const Market = activeView === 'swap' ? SwapP2P : LiveMarket;
+        return (
+            <Market
+                address={address}
+                privateKey={wallet.privateKey}
+                publicKeyPem={wallet.publicKeyPem}
+                onBack={() => setActiveView('home')}
+                onOpenAlbum={openAlbum}
+            />
+        );
+    }
 
     return (
         <div className="animate-fade-in" style={{ padding: '20px', maxWidth: '900px', margin: '0 auto' }}>
@@ -88,7 +99,7 @@ export default function Dashboard({ wallet }) {
                     <h2 style={{ fontSize: '1.5rem', display: 'flex', alignItems: 'center', gap: '10px' }}>
                         <Coins color="var(--accent)" /> Mis Fondos
                     </h2>
-                    <button onClick={fetchBalance} className="glass-button" style={{ padding: '8px', background: 'transparent' }} title="Actualizar Saldo">
+                    <button onClick={refreshBalance} className="glass-button" style={{ padding: '8px', background: 'transparent' }} title="Actualizar Saldo">
                         <RefreshCcw size={20} className={loading ? 'animate-spin' : ''} />
                     </button>
                 </div>
@@ -102,13 +113,13 @@ export default function Dashboard({ wallet }) {
                         <div>
                             <p style={{ fontSize: '1rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Saldo Total</p>
                             <p style={{ fontSize: '3rem', fontWeight: '900', color: 'var(--accent)', textShadow: '0 0 15px rgba(245, 158, 11, 0.4)' }}>
-                                {balanceData.puntos_disponibles} PTS
+                                {balanceData?.puntos_disponibles ?? 0} PTS
                             </p>
                         </div>
                         <div style={{ borderLeft: '1px solid var(--glass-border)', paddingLeft: '30px' }}>
                             <p style={{ fontSize: '1rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Figuritas Coleccionadas</p>
                             <p style={{ fontSize: '2.5rem', fontWeight: '700' }}>
-                                {balanceData.figuritas_poseidas.length}
+                                {balanceData?.figuritas_poseidas.length ?? 0}
                             </p>
                         </div>
                     </div>
@@ -122,7 +133,7 @@ export default function Dashboard({ wallet }) {
                 <>
                     <h3 style={{ marginBottom: '20px', fontSize: '1.2rem', color: 'var(--text-muted)' }} className="dashboard-action-title">Acciones Disponibles</h3>
                     <div className="dashboard-action-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '20px' }}>
-                        <button className="glass-panel action-card" onClick={() => setActiveView('album')}>
+                        <button className="glass-panel action-card" onClick={() => openAlbum()}>
                             <BookOpen size={40} color="#3b82f6" />
                             <h4>Mi Álbum</h4>
                             <p>Pega tus figuritas y completa selecciones.</p>
@@ -145,39 +156,26 @@ export default function Dashboard({ wallet }) {
                             <h4>Intercambio</h4>
                             <p>Swap P2P con otros coleccionistas.</p>
                         </button>
+
+                        <button className="glass-panel action-card" onClick={() => setActiveView('live-market')}>
+                            <Store size={40} color="#60a5fa" />
+                            <h4>Live Market</h4>
+                            <p>Publicá repetidas y buscá figuritas de otros coleccionistas.</p>
+                        </button>
                     </div>
                 </>
             ) : activeView === 'pack_opener' ? (
                 <PackOpener 
-                    privateKeyHex={wallet.privateKeyHex} 
+                    privateKey={wallet.privateKey}
                     publicKeyPem={wallet.publicKeyPem} 
                     currentPts={balanceData?.puntos_disponibles || 0}
-                    onPackOpened={fetchBalance}
+                    onPackOpened={refreshBalance}
                 />
             ) : activeView === 'qr_scanner' ? (
                 <QRScanner 
-                    privateKeyHex={wallet.privateKeyHex} 
+                    privateKey={wallet.privateKey}
                     publicKeyPem={wallet.publicKeyPem}
-                    onSuccess={() => {
-                        fetchBalance();
-                    }}
-                />
-            ) : activeView === 'album' ? (
-                <Album 
-                    figuritas={balanceData?.figuritas_poseidas || []}
-                    privateKeyHex={wallet.privateKeyHex}
-                    publicKeyPem={wallet.publicKeyPem}
-                    onRewardClaimed={fetchBalance}
-                />
-            ) : activeView === 'swap' ? (
-                <SwapP2P 
-                    figuritas={balanceData?.figuritas_poseidas || []}
-                    privateKeyHex={wallet.privateKeyHex}
-                    publicKeyPem={wallet.publicKeyPem}
-                    onSuccess={() => {
-                        setActiveView('home');
-                        fetchBalance();
-                    }}
+                    onSuccess={refreshBalance}
                 />
             ) : null}
         </div>
