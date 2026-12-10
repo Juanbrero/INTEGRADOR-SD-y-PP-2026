@@ -10,7 +10,15 @@ COPY include/ /build/include/
 COPY Hit7/ /build/Hit7/
 
 # Compilar nativamente hit7_cuda para Linux
-RUN nvcc -rdc=true -I/build/include/crypto-c/src \
+RUN nvcc -rdc=true \
+    -gencode 'arch=compute_60,code=[sm_60,compute_60]' \
+    -gencode 'arch=compute_70,code=sm_70' \
+    -gencode 'arch=compute_75,code=sm_75' \
+    -gencode 'arch=compute_80,code=sm_80' \
+    -gencode 'arch=compute_86,code=sm_86' \
+    -gencode 'arch=compute_89,code=sm_89' \
+    -gencode 'arch=compute_90,code=sm_90' \
+    -I/build/include/crypto-c/src \
     -I/build/include/crypto-c \
     -I/build/include \
     /build/Hit7/hit7_cuda.cu \

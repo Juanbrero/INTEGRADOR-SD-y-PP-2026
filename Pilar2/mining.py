@@ -15,9 +15,10 @@ from redis.exceptions import RedisError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mining_protocol import MAX_NONCE, SOLUTIONS_QUEUE, candidate_digest, proof_hash
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error").getChild("mining")
 QUEUE = "ledger:pending"
 ACTIVE = "ledger:candidate"
+LEADER_KEY = "ledger:leader"
 DIFFICULTY = "ledger:difficulty"
 RESERVED_POINTS = "ledger:reserved_points"
 RESERVED_STICKERS = "ledger:reserved_stickers"
@@ -43,10 +44,11 @@ def enqueue(pipe, transactions, *, points=None, stickers=(), offer_id=None):
 
 
 class Mining:
-    def __init__(self, db, trp_url, rabbit_url):
+    def __init__(self, db, trp_url, rabbit_url, *, leader_token=None):
         self.db = db
         self.trp_url = trp_url
         self.rabbit_url = rabbit_url
+        self.leader_token = leader_token
         self.minimum = int(os.getenv("MIN_DIFFICULTY_LEN", "1"))
         self.maximum = int(os.getenv("MAX_DIFFICULTY_LEN", "8"))
         if not 1 <= self.minimum <= self.maximum <= 8:
@@ -59,8 +61,16 @@ class Mining:
     def clamp(self, difficulty):
         return max(self.minimum, min(self.maximum, difficulty))
 
+    def has_lease(self, pipe):
+        if self.leader_token is None:
+            return True
+        pipe.watch(LEADER_KEY)
+        return pipe.get(LEADER_KEY) == self.leader_token
+
     def next_candidate(self):
         def prepare(pipe):
+            if not self.has_lease(pipe):
+                return None
             raw = pipe.get(ACTIVE)
             active = json.loads(raw) if raw else None
             now = time.time()
@@ -107,6 +117,8 @@ class Mining:
         response.raise_for_status()
 
         def mark_published(pipe):
+            if not self.has_lease(pipe):
+                return
             raw = pipe.get(ACTIVE)
             if raw and json.loads(raw)["block"]["id"] == block["id"]:
                 active["published"] = True
@@ -121,6 +133,8 @@ class Mining:
             return False
 
         def commit(pipe):
+            if not self.has_lease(pipe):
+                return False
             raw = pipe.get(ACTIVE)
             if not raw:
                 return False
@@ -170,7 +184,8 @@ class Mining:
 
         confirmed = self.db.atomic(commit)
         if confirmed:
-            logger.info("Bloque confirmado con nonce %s", nonce)
+            logger.info("Candidato %s confirmado con nonce %s por %r",
+                        solution["candidate_id"], nonce, str(solution.get("miner_id", ""))[:80])
         return confirmed
 
     def dispatch_loop(self, stop, is_leader):
@@ -203,7 +218,10 @@ class Mining:
                             self.confirm(solution)
                     except (ValueError, UnicodeError):
                         pass
-                    ch.basic_ack(method.delivery_tag)
+                    if is_leader():
+                        ch.basic_ack(method.delivery_tag)
+                    else:
+                        ch.basic_nack(method.delivery_tag, requeue=True)
 
                 channel.basic_consume(SOLUTIONS_QUEUE, receive)
                 while is_leader() and not stop.is_set():

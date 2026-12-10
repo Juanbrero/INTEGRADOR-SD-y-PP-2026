@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- redis/statefulset.yaml
+- redis/network-policy.yaml
+- rabbit/configmap.yaml
+- rabbit/statefulset.yaml
+- nct/deployment.yaml
+- trp/deployment.yaml
+- frontend/deployment.yaml
+- worker/deployment-cpu.yaml
+- worker/hpa-cpu.yaml
+- ingress.yaml

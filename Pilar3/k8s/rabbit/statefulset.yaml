@@ -2,7 +2,6 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: rabbitmq
-  namespace: default
   labels:
     app: rabbitmq
 spec:
@@ -16,20 +15,28 @@ spec:
       labels:
         app: rabbitmq
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 999
       nodeSelector:
         node_role: infrastructure
       containers:
         - name: rabbitmq
-          image: rabbitmq:3-management
+          image: rabbitmq:4.2-management
           ports:
             - containerPort: 5672
               name: amqp
+            - containerPort: 5671
+              name: amqps
             - containerPort: 15672
               name: management
           volumeMounts:
             - name: rabbitmq-config
               mountPath: /etc/rabbitmq/rabbitmq.conf
               subPath: rabbitmq.conf
+            - name: rabbitmq-tls
+              mountPath: /etc/rabbitmq/tls
+              readOnly: true
             - name: rabbitmq-data
               mountPath: /var/lib/rabbitmq
           readinessProbe:
@@ -45,8 +52,6 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 5
           env:
-            # Credenciales inyectadas desde el K8s Secret generado por External Secrets Operator.
-            # El Secret 'rabbitmq-secret' es creado automáticamente por ESO desde GCP Secret Manager.
             - name: RABBITMQ_DEFAULT_USER
               valueFrom:
                 secretKeyRef:
@@ -65,6 +70,10 @@ spec:
               memory: "512Mi"
               cpu: "500m"
       volumes:
+        - name: rabbitmq-tls
+          secret:
+            secretName: rabbitmq-tls
+            defaultMode: 0440
         - name: rabbitmq-config
           configMap:
             name: rabbitmq-config
@@ -81,11 +90,10 @@ apiVersion: v1
 kind: Service
 metadata:
   name: rabbitmq-service
-  namespace: default
   labels:
     app: rabbitmq
 spec:
-  type: LoadBalancer
+  type: ClusterIP
   ports:
     - name: amqp
       port: 5672

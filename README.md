@@ -1,6 +1,8 @@
 # INTEGRADOR-SD-y-PP-2026 - PROPUESTA
 ## StickerChain: Álbum de Figuritas Digital Descentralizado
 
+Para desplegar el sistema distribuido, seguí la [guía de producción](Pilar3/deploy/PRODUCCION.md). Incluye el alta desde cero de Google Cloud, GitHub Actions y el acceso del minero GPU de Ale.
+
 ### Ejecutar en local con Docker Compose
 
 La demo usa un frontend, un coordinador NCT, el TRP, un minero CPU, Redis y RabbitMQ. Hace falta Docker Desktop en modo de contenedores Linux y PowerShell. Docker descarga y construye las imágenes en el primer arranque.

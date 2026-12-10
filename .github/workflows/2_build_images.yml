@@ -1,130 +1,192 @@
-name: 2 - Build & Push Images
+name: Release StickerChain
 
 on:
-  workflow_dispatch:
-    inputs:
-      image:
-        description: 'Imagen a buildear (all | nct | trp | worker | frontend)'
-        required: true
-        default: 'all'
   push:
-    branches:
-      - main
-    paths:
-      - 'Pilar2/**'
-      - 'Pilar3/apps/**'
-      - 'frontend/**'
-      - 'Hit7/**'
-      - 'include/**'
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stickerchain-production
+  cancel-in-progress: false
 
 env:
-  PROJECT_ID: project-f3583ede-db03-4872-95c
-  PROJECT_NUMBER: '262741693052'
-  REGISTRY: us-central1-docker.pkg.dev
-  REPO: stickerchain
-  WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-  SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+  ARTIFACT_REGISTRY: ${{ vars.ARTIFACT_REGISTRY }}
+  RELEASE_TAG: ${{ github.sha }}-${{ github.run_id }}
 
 jobs:
-  # ------------------------------------------------------------------
-  # Build de imágenes CPU (nct, trp, frontend) — Linux amd64 estándar
-  # ------------------------------------------------------------------
-  build-cpu:
-    name: Build CPU Images
+  verify:
+    if: github.ref == 'refs/heads/dev' && vars.RELEASE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci && npm run lint
+        working-directory: frontend
+      - run: python3 -m compileall -q Pilar2 Pilar3 mining_protocol.py
+      - name: Verify purchase and exchange flows in Compose
+        run: |
+          config="$RUNNER_TEMP/stickerchain-ci.env"
+          umask 077
+          printf 'RABBITMQ_PASSWORD=%s\nQR_SECRET_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > "$config"
+          compose=(docker compose --env-file "$config" -p stickerchain-ci)
+          trap '"${compose[@]}" down -v' EXIT
+          "${compose[@]}" up --build -d --wait --wait-timeout 150 nct worker-cpu
+          "${compose[@]}" exec -T nct python -u - < tests/test_local_flow.py
+
+  build:
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write   # Requerido para Workload Identity Federation
-
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: sticker-nct
-            dockerfile: Pilar3/apps/Dockerfile.nct
+            file: Pilar3/apps/Dockerfile.nct
             context: .
           - name: sticker-trp
-            dockerfile: Pilar3/apps/Dockerfile.trp
+            file: Pilar3/apps/Dockerfile.trp
+            context: .
+          - name: sticker-worker-cpu
+            file: Pilar3/apps/Dockerfile.worker-cpu
             context: .
           - name: sticker-frontend
-            dockerfile: frontend/Dockerfile
+            file: frontend/Dockerfile
             context: frontend
-          - name: sticker-worker-cpu
-            dockerfile: Pilar3/apps/Dockerfile.worker-cpu
+          - name: sticker-hit7
+            file: Pilar3/apps/Dockerfile.worker
             context: .
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           submodules: recursive
-
-      # Sin claves estáticas: autenticación vía Workload Identity Federation
-      - name: Authenticate to Google Cloud
-        id: auth
-        uses: google-github-actions/auth@v2
+      - uses: docker/setup-buildx-action@v3
+      - id: auth
+        uses: google-github-actions/auth@v3
         with:
-          workload_identity_provider: ${{ env.WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ env.SERVICE_ACCOUNT }}
-
-      - name: Configure Docker para Artifact Registry
-        run: gcloud auth configure-docker ${{ env.REGISTRY }} --quiet
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build & Push ${{ matrix.name }}
-        uses: docker/build-push-action@v5
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_BUILD_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ vars.ARTIFACT_REGISTRY_HOST }}
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+      - name: Check immutable release image
+        id: image
+        env:
+          IMAGE_NAME: ${{ matrix.name }}
+        run: |
+          if docker buildx imagetools inspect "$ARTIFACT_REGISTRY/$IMAGE_NAME:$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/build-push-action@v6
+        if: steps.image.outputs.exists != 'true'
         with:
           context: ${{ matrix.context }}
-          file: ${{ matrix.dockerfile }}
+          file: ${{ matrix.file }}
           platforms: linux/amd64
           push: true
-          provenance: false
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.PROJECT_ID }}/${{ env.REPO }}/${{ matrix.name }}:latest
-            ${{ env.REGISTRY }}/${{ env.PROJECT_ID }}/${{ env.REPO }}/${{ matrix.name }}:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ env.ARTIFACT_REGISTRY }}/${{ matrix.name }}:${{ env.RELEASE_TAG }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max
 
-  # ------------------------------------------------------------------
-  # Build de imagen GPU (worker Hit7) — requiere cross-compile amd64
-  # ------------------------------------------------------------------
-  build-gpu:
-    name: Build GPU Worker
+  deploy-gke:
+    needs: build
     runs-on: ubuntu-latest
+    environment: production
     permissions:
       contents: read
       id-token: write
-
+    env:
+      WEB_DOMAIN: ${{ vars.WEB_DOMAIN }}
+      GKE_WEB_IP_NAME: ${{ vars.GKE_WEB_IP_NAME }}
+      GKE_AMQPS_IP: ${{ vars.GKE_AMQPS_IP }}
+      ALE_EGRESS_CIDRS: ${{ vars.ALE_EGRESS_CIDRS }}
+      ALE_DEPLOY_ENABLED: ${{ vars.ALE_DEPLOY_ENABLED }}
+      GKE_CLUSTER_NAME: ${{ vars.GKE_CLUSTER_NAME }}
+      GKE_LOCATION: ${{ vars.GKE_LOCATION }}
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          submodules: recursive
-
-      - name: Authenticate to Google Cloud
-        id: auth
-        uses: google-github-actions/auth@v2
+          persist-credentials: false
+      - uses: google-github-actions/auth@v3
         with:
-          workload_identity_provider: ${{ env.WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ env.SERVICE_ACCOUNT }}
-
-      - name: Configure Docker para Artifact Registry
-        run: gcloud auth configure-docker ${{ env.REGISTRY }} --quiet
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build & Push sticker-hit7 (GPU Worker)
-        uses: docker/build-push-action@v5
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v3
         with:
-          context: .
-          file: Pilar3/apps/Dockerfile.worker
-          platforms: linux/amd64
-          push: true
-          provenance: false
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.PROJECT_ID }}/${{ env.REPO }}/sticker-hit7:latest
-            ${{ env.REGISTRY }}/${{ env.PROJECT_ID }}/${{ env.REPO }}/sticker-hit7:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          install_components: gke-gcloud-auth-plugin
+      - name: Resolve Kubernetes client version
+        id: version
+        run: |
+          master=$(gcloud container clusters describe "$GKE_CLUSTER_NAME" --location "$GKE_LOCATION" --format='value(currentMasterVersion)')
+          version=${master%%-gke.*}
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          printf 'kubectl=v%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: ${{ steps.version.outputs.kubectl }}
+      - name: Render GKE release
+        run: |
+          if [[ "$ALE_DEPLOY_ENABLED" == true ]]; then
+            test -n "$GKE_AMQPS_IP"
+            test -n "$ALE_EGRESS_CIDRS"
+          fi
+          python3 Pilar3/deploy/render.py gke --tag "$RELEASE_TAG" > "$RUNNER_TEMP/stickerchain-gke.yaml"
+      - uses: google-github-actions/get-gke-credentials@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          cluster_name: ${{ vars.GKE_CLUSTER_NAME }}
+          location: ${{ vars.GKE_LOCATION }}
+          use_dns_based_endpoint: true
+          use_auth_provider: true
+      - name: Apply and verify GKE release
+        run: |
+          kubectl apply --dry-run=server -f "$RUNNER_TEMP/stickerchain-gke.yaml"
+          kubectl apply -f "$RUNNER_TEMP/stickerchain-gke.yaml"
+          if [[ -z "$GKE_AMQPS_IP" && -z "$ALE_EGRESS_CIDRS" ]]; then
+            kubectl -n stickerchain delete service rabbitmq-amqps --ignore-not-found
+          fi
+          for workload in statefulset/redis statefulset/rabbitmq statefulset/nct-statefulset deployment/trp-deployment deployment/worker-cpu-deployment deployment/frontend-deployment; do
+            kubectl -n stickerchain rollout status "$workload" --timeout=8m
+          done
+          kubectl -n stickerchain get ingress,managedcertificate,service
+          printf 'GKE release %s\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-ale:
+    needs: deploy-gke
+    if: vars.ALE_DEPLOY_ENABLED == 'true'
+    runs-on: [self-hosted, linux, x64, stickerchain-ale]
+    environment: ale-production
+    env:
+      ALE_NAMESPACE: ${{ vars.ALE_NAMESPACE }}
+      ALE_KUBE_CONTEXT: ${{ vars.ALE_KUBE_CONTEXT }}
+      ALE_RUNTIME_CLASS: ${{ vars.ALE_RUNTIME_CLASS }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Apply and verify GPU release
+        run: |
+          test -n "$ALE_KUBE_CONTEXT"
+          out=$(mktemp)
+          trap 'rm -f "$out"' EXIT
+          python3 Pilar3/deploy/render.py ale --tag "$RELEASE_TAG" > "$out"
+          kubectl --context "$ALE_KUBE_CONTEXT" -n "$ALE_NAMESPACE" apply --dry-run=server -f "$out"
+          kubectl --context "$ALE_KUBE_CONTEXT" -n "$ALE_NAMESPACE" apply -f "$out"
+          kubectl --context "$ALE_KUBE_CONTEXT" -n "$ALE_NAMESPACE" rollout status deployment/worker-gpu-deployment --timeout=8m
+          printf 'Ale GPU release %s\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"

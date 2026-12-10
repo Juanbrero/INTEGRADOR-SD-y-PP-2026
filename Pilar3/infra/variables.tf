@@ -1,35 +1,39 @@
 variable "project_id" {
-  description = "The ID of the GCP project"
+  description = "ID de un proyecto de Google Cloud con facturación habilitada."
   type        = string
-  default     = "project-f3583ede-db03-4872-95c"  
+}
+
+variable "github_repository_id" {
+  description = "ID numérico e inmutable del repositorio de GitHub con la rama dev."
+  type        = string
+  validation {
+    condition     = can(regex("^[0-9]+$", var.github_repository_id))
+    error_message = "Indicá el ID numérico devuelto por gh api."
+  }
 }
 
 variable "region" {
-  description = "The GCP region"
-  type        = string
-  default     = "us-central1"
+  type    = string
+  default = "us-central1"
 }
 
 variable "zone" {
-  description = "The GCP zone"
-  type        = string
-  default     = "us-central1-a"
+  type    = string
+  default = "us-central1-a"
 }
 
 variable "cluster_name" {
-  description = "The name of the GKE cluster"
-  type        = string
-  default     = "stickerchain-cluster"
+  type    = string
+  default = "stickerchain-cluster"
 }
 
-variable "domain" {
-  description = "Domain name for TLS and Ingress"
-  type        = string
-  default     = "stickerchain.lat"
+variable "repository_name" {
+  type    = string
+  default = "stickerchain"
 }
 
-variable "letsencrypt_email" {
-  description = "Email for Let's Encrypt certificate notifications"
-  type        = string
-  default     = "abril.nadia.babino984@gmail.com"
+variable "enable_external_gpu" {
+  description = "Reserva una IPv4 regional para la conexión AMQPS del clúster de Ale."
+  type        = bool
+  default     = false
 }

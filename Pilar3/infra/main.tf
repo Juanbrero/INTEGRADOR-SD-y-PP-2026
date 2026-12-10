@@ -1,12 +1,14 @@
 terraform {
+  required_version = ">= 1.9.0"
+
+  backend "gcs" {
+    prefix = "stickerchain/production"
+  }
+
   required_providers {
     google = {
       source  = "hashicorp/google"
-      version = "~> 5.0"
-    }
-    helm = {
-      source  = "hashicorp/helm"
-      version = "~> 2.12"
+      version = "~> 7.0"
     }
   }
 }
@@ -17,130 +19,195 @@ provider "google" {
   zone    = var.zone
 }
 
-# ----------------------------------------------------------
-# Dynamic auth for Helm provider
-# ----------------------------------------------------------
-data "google_client_config" "default" {}
+resource "google_project_service" "apis" {
+  for_each = toset([
+    "artifactregistry.googleapis.com",
+    "compute.googleapis.com",
+    "container.googleapis.com",
+    "iam.googleapis.com",
+    "iamcredentials.googleapis.com",
+    "sts.googleapis.com",
+  ])
+  service            = each.key
+  disable_on_destroy = false
+}
 
-provider "helm" {
-  kubernetes {
-    host                   = "https://${google_container_cluster.primary.endpoint}"
-    token                  = data.google_client_config.default.access_token
-    cluster_ca_certificate = base64decode(google_container_cluster.primary.master_auth[0].cluster_ca_certificate)
+resource "google_compute_network" "main" {
+  name                    = "stickerchain"
+  auto_create_subnetworks = false
+  depends_on              = [google_project_service.apis]
+}
+
+resource "google_compute_subnetwork" "gke" {
+  name                     = "stickerchain-gke"
+  network                  = google_compute_network.main.id
+  ip_cidr_range            = "10.60.0.0/20"
+  private_ip_google_access = true
+
+  secondary_ip_range {
+    range_name    = "pods"
+    ip_cidr_range = "10.64.0.0/18"
+  }
+  secondary_ip_range {
+    range_name    = "services"
+    ip_cidr_range = "10.65.0.0/22"
   }
 }
 
-# ----------------------------------------------------------
-# GKE Cluster
-# ----------------------------------------------------------
-resource "google_container_cluster" "primary" {
-  name     = var.cluster_name
-  location = var.zone
+resource "google_compute_router" "gke" {
+  name    = "stickerchain"
+  network = google_compute_network.main.id
+}
 
+resource "google_compute_router_nat" "gke" {
+  name                               = "stickerchain"
+  router                             = google_compute_router.gke.name
+  nat_ip_allocate_option             = "AUTO_ONLY"
+  source_subnetwork_ip_ranges_to_nat = "ALL_SUBNETWORKS_ALL_IP_RANGES"
+}
+
+resource "google_artifact_registry_repository" "images" {
+  location      = var.region
+  repository_id = var.repository_name
+  format        = "DOCKER"
+  depends_on    = [google_project_service.apis]
+
+  docker_config {
+    immutable_tags = true
+  }
+}
+
+resource "google_service_account" "identity" {
+  for_each     = toset(["nodes", "build", "deploy", "gpu-pull"])
+  account_id   = "stickerchain-${each.key}"
+  display_name = "StickerChain ${each.key}"
+  depends_on   = [google_project_service.apis]
+}
+
+resource "google_project_iam_member" "nodes" {
+  project = var.project_id
+  role    = "roles/container.defaultNodeServiceAccount"
+  member  = google_service_account.identity["nodes"].member
+}
+
+resource "google_project_iam_member" "deploy" {
+  project = var.project_id
+  role    = "roles/container.clusterViewer"
+  member  = google_service_account.identity["deploy"].member
+}
+
+resource "google_artifact_registry_repository_iam_member" "images" {
+  for_each   = { nodes = "reader", build = "writer", gpu-pull = "reader" }
+  location   = google_artifact_registry_repository.images.location
+  repository = google_artifact_registry_repository.images.repository_id
+  role       = "roles/artifactregistry.${each.value}"
+  member     = google_service_account.identity[each.key].member
+}
+
+resource "google_container_cluster" "primary" {
+  name                     = var.cluster_name
+  location                 = var.zone
+  network                  = google_compute_network.main.id
+  subnetwork               = google_compute_subnetwork.gke.id
   remove_default_node_pool = true
   initial_node_count       = 1
+  deletion_protection      = true
+  datapath_provider        = "ADVANCED_DATAPATH"
 
-  # Habilitar Workload Identity para no usar static keys
+  node_config {
+    service_account = google_service_account.identity["nodes"].email
+    oauth_scopes    = ["https://www.googleapis.com/auth/cloud-platform"]
+  }
+  release_channel {
+    channel = "REGULAR"
+  }
+  ip_allocation_policy {
+    cluster_secondary_range_name  = "pods"
+    services_secondary_range_name = "services"
+  }
+  control_plane_endpoints_config {
+    dns_endpoint_config {
+      allow_external_traffic = true
+    }
+    ip_endpoints_config {
+      enabled = false
+    }
+  }
+  private_cluster_config {
+    enable_private_nodes = true
+  }
   workload_identity_config {
     workload_pool = "${var.project_id}.svc.id.goog"
   }
+
+  depends_on = [
+    google_project_service.apis,
+    google_compute_router_nat.gke,
+    google_project_iam_member.nodes,
+  ]
 }
 
-# Node Pool: Infraestructura (RabbitMQ, Redis)
-resource "google_container_node_pool" "infra_pool" {
-  name       = "infra-pool"
-  cluster    = google_container_cluster.primary.id
-  node_count = 2
-
-  node_config {
-    preemptible  = true
-    machine_type = "e2-standard-2"  # Subido de e2-medium: 2 vCPU + 8GB RAM (vs 4GB antes)
-    
-    labels = {
-      node_role = "infrastructure"
-    }
-
-    oauth_scopes = [
-      "https://www.googleapis.com/auth/cloud-platform"
-    ]
+resource "google_container_node_pool" "pool" {
+  for_each = {
+    infrastructure = { min = 1, max = 2, machine = "e2-standard-2" }
+    applications   = { min = 2, max = 4, machine = "e2-standard-2" }
   }
-}
+  name               = each.key
+  location           = var.zone
+  cluster            = google_container_cluster.primary.name
+  initial_node_count = each.value.min
 
-# Node Pool: Aplicaciones (Frontend, NCT, TrP, CPU Workers)
-resource "google_container_node_pool" "apps_pool" {
-  name       = "apps-pool"
-  cluster    = google_container_cluster.primary.id
-  
   autoscaling {
-    min_node_count = 2
-    max_node_count = 10
+    min_node_count = each.value.min
+    max_node_count = each.value.max
   }
-
   node_config {
-    preemptible  = true
-    machine_type = "e2-standard-4"
-
-    labels = {
-      node_role = "applications"
+    machine_type    = each.value.machine
+    service_account = google_service_account.identity["nodes"].email
+    oauth_scopes    = ["https://www.googleapis.com/auth/cloud-platform"]
+    labels          = { node_role = each.key }
+    workload_metadata_config {
+      mode = "GKE_METADATA"
     }
-
-    oauth_scopes = [
-      "https://www.googleapis.com/auth/cloud-platform"
-    ]
   }
 }
 
-# ----------------------------------------------------------
-# Static IP for Nginx Ingress
-# ----------------------------------------------------------
-resource "google_compute_address" "nginx_ingress_ip" {
-  name   = "stickerchain-nginx-ingress-ip"
-  region = var.region
+resource "google_compute_global_address" "web" {
+  name       = "stickerchain-web"
+  depends_on = [google_project_service.apis]
 }
 
-# ----------------------------------------------------------
-# ingress-nginx via Helm
-# ----------------------------------------------------------
-resource "helm_release" "ingress_nginx" {
-  name             = "ingress-nginx"
-  repository       = "https://kubernetes.github.io/ingress-nginx"
-  chart            = "ingress-nginx"
-  version          = "4.12.1"
-  namespace        = "ingress-nginx"
-  create_namespace = true
-  wait             = true
-  timeout          = 600
-
-  set {
-    name  = "controller.service.loadBalancerIP"
-    value = google_compute_address.nginx_ingress_ip.address
-  }
-
-  set {
-    name  = "controller.service.externalTrafficPolicy"
-    value = "Local"
-  }
-
-  depends_on = [google_container_node_pool.infra_pool, google_container_node_pool.apps_pool]
+resource "google_compute_address" "rabbit" {
+  count      = var.enable_external_gpu ? 1 : 0
+  name       = "stickerchain-amqps"
+  depends_on = [google_project_service.apis]
 }
 
-# ----------------------------------------------------------
-# cert-manager via Helm (para certificados HTTPS)
-# ----------------------------------------------------------
-resource "helm_release" "cert_manager" {
-  name             = "cert-manager"
-  repository       = "https://charts.jetstack.io"
-  chart            = "cert-manager"
-  version          = "1.17.2"
-  namespace        = "cert-manager"
-  create_namespace = true
-  wait             = true
-  timeout          = 600
+resource "google_iam_workload_identity_pool" "github" {
+  workload_identity_pool_id = "stickerchain-github"
+  display_name              = "StickerChain GitHub Actions"
+  depends_on                = [google_project_service.apis]
+}
 
-  set {
-    name  = "crds.enabled"
-    value = "true"
+resource "google_iam_workload_identity_pool_provider" "github" {
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github"
+  attribute_mapping = {
+    "google.subject"                  = "assertion.sub"
+    "attribute.repository_id"         = "assertion.repository_id"
+    "attribute.ref"                   = "assertion.ref"
+    "attribute.production_repository" = "assertion.sub.endsWith(':environment:production') ? assertion.repository_id : 'none'"
   }
+  attribute_condition = "attribute.repository_id == '${var.github_repository_id}' && attribute.ref == 'refs/heads/dev'"
 
-  depends_on = [google_container_node_pool.infra_pool, google_container_node_pool.apps_pool]
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account_iam_member" "github" {
+  for_each           = { build = "repository_id", deploy = "production_repository" }
+  service_account_id = google_service_account.identity[each.key].name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.${each.value}/${var.github_repository_id}"
 }

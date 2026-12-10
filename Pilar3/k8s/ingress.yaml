@@ -1,23 +1,42 @@
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: stickerchain-web
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 80
+---
+apiVersion: networking.gke.io/v1beta1
+kind: FrontendConfig
+metadata:
+  name: stickerchain-https
+spec:
+  redirectToHttps:
+    enabled: true
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: stickerchain-web
+spec:
+  domains:
+  - web.example.invalid
+---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: stickerchain-ingress
-  namespace: default
   annotations:
-    kubernetes.io/ingress.class: "nginx"
-    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    kubernetes.io/ingress.class: gce
+    kubernetes.io/ingress.global-static-ip-name: stickerchain-web
+    kubernetes.io/ingress.allow-http: "true"
+    networking.gke.io/managed-certificates: stickerchain-web
+    networking.gke.io/v1beta1.FrontendConfig: stickerchain-https
 spec:
-  ingressClassName: nginx
-  tls:
-  - hosts:
-    - stickerchain.lat
-    - api.stickerchain.lat
-    secretName: stickerchain-tls-secret
   rules:
-  # ==========================================
-  # 1. FRONTEND: El usuario entra a la web visual
-  # ==========================================
-  - host: stickerchain.lat
+  - host: web.example.invalid
     http:
       paths:
       - path: /
@@ -27,18 +46,3 @@ spec:
             name: frontend-service
             port:
               number: 80
-
-  # ==========================================
-  # 2. BACKEND: La aplicación consume los datos
-  # ==========================================
-  - host: api.stickerchain.lat
-    http:
-      paths:
-      # Todo lo que vaya a api.stickerchain.lat/* va al Backend
-      - path: /
-        pathType: Prefix
-        backend:
-          service:
-            name: nct-service
-            port:
-              number: 8000

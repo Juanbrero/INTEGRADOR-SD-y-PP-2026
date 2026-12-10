@@ -1,56 +1,33 @@
-name: 1 - Deploy K8s Infrastructure
+name: Validate infrastructure
 
 on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
+  pull_request:
+    branches: [dev]
     paths:
       - 'Pilar3/infra/**'
+      - '.github/workflows/1_deploy_k8s.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'Pilar3/infra/**'
+      - '.github/workflows/1_deploy_k8s.yml'
 
-env:
-  PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
-  TF_VAR_project_id: ${{ secrets.GCP_PROJECT_ID }}
-  WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-  SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+permissions:
+  contents: read
 
 jobs:
-  opentofu:
-    name: Provision GKE Cluster with OpenTofu
+  validate:
     runs-on: ubuntu-latest
-    permissions:
-      contents: 'read'
-      id-token: 'write' # Requerido para Workload Identity
-
+    defaults:
+      run:
+        working-directory: Pilar3/infra
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      # Zero static keys: autenticación vía Workload Identity
-      - id: 'auth'
-        name: 'Authenticate to Google Cloud'
-        uses: 'google-github-actions/auth@v2'
+      - uses: actions/checkout@v4
         with:
-          workload_identity_provider: '${{ env.WORKLOAD_IDENTITY_PROVIDER }}'
-          service_account: '${{ env.SERVICE_ACCOUNT }}'
-
-      - name: Setup OpenTofu
-        uses: opentofu/setup-opentofu@v1
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@v1
         with:
-          tofu_version: 1.6.0
-
-      - name: Tofu Init
-        working-directory: Pilar3/infra
-        run: tofu init
-
-      - name: Tofu Format Check
-        working-directory: Pilar3/infra
-        run: tofu fmt -check
-
-      - name: Tofu Validate
-        working-directory: Pilar3/infra
-        run: tofu validate
-
-      - name: Tofu Apply
-        working-directory: Pilar3/infra
-        run: tofu apply -auto-approve
+          tofu_version: 1.10.7
+      - run: tofu fmt -check
+      - run: tofu init -backend=false -input=false
+      - run: tofu validate

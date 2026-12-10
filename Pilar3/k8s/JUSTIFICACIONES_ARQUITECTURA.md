@@ -1,5 +1,7 @@
 # Guía y Justificación de Manifiestos de Kubernetes
 
+Esta guía describe la implementación original. Para los manifiestos actuales, la selección de clúster y el alta de credenciales, consultá [Producción](../deploy/PRODUCCION.md).
+
 Este documento detalla cada archivo `.yaml` dentro de la carpeta `Pilar3/k8s`, explicando qué tipo de objeto de Kubernetes (`kind`) utiliza y cuál es su función específica dentro de la arquitectura de StickerChain.
 
 ---

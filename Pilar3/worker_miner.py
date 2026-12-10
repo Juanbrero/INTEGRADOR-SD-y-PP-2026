@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import ssl
 import subprocess
 import sys
 import time
@@ -53,10 +54,18 @@ def solve_task(task, solve):
 def serve(solve, mode):
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     url = os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672")
+    parameters = pika.URLParameters(url)
+    if parameters.ssl_options:
+        context = ssl.create_default_context(cafile=os.getenv("RABBITMQ_CA_FILE"))
+        parameters.ssl_options = pika.SSLOptions(context, parameters.host)
+    ready_path = os.getenv("MINER_READY_FILE")
+    ready_file = Path(ready_path) if ready_path else None
+    if ready_file:
+        ready_file.unlink(missing_ok=True)
     while True:
         connection = None
         try:
-            connection = pika.BlockingConnection(pika.URLParameters(url))
+            connection = pika.BlockingConnection(parameters)
             channel = connection.channel()
             channel.queue_declare(TASKS_QUEUE, durable=True)
             channel.queue_declare(SOLUTIONS_QUEUE, durable=True)
@@ -87,6 +96,8 @@ def serve(solve, mode):
 
             priority = 1 if mode == "gpu" else 0
             channel.basic_consume(TASKS_QUEUE, process, arguments={"x-priority": priority})
+            if ready_file:
+                ready_file.touch()
             logger.info("Worker %s conectado a RabbitMQ", mode)
             channel.start_consuming()
         except KeyboardInterrupt:
@@ -95,6 +106,8 @@ def serve(solve, mode):
             logger.warning("RabbitMQ no disponible para el minero %s: %s", mode, type(exc).__name__)
             time.sleep(2)
         finally:
+            if ready_file:
+                ready_file.unlink(missing_ok=True)
             if connection and connection.is_open:
                 connection.close()
 

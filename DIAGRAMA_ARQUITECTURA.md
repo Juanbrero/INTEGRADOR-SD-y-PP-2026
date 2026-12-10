@@ -9,14 +9,14 @@ Este clúster aloja todos los servicios *core*, bases de datos, orquestación de
 - **Frontend (React/Vite)**: Interfaz de usuario servida a los jugadores.
 - **NCT (Nodo Coordinador / Oráculo)**: El cerebro del sistema (FastAPI). Gestiona la blockchain, las wallets, la dificultad dinámica y consolida los bloques resueltos.
 - **TRP (Pool de Transacciones / Gestor Split)**: Divide el inmenso espacio de búsqueda (nonces) en *chunks* pequeños y los publica constantemente en el broker de mensajería.
-- **Worker CPU (Fallback)**: Mineros escritos en Python nativo. Solo procesan *chunks* si el Gestor Split detecta que no hay mineros GPU conectados, o escalan automáticamente usando un HPA de Kubernetes si el consumo de CPU supera el 80%.
+- **Worker CPU (Fallback)**. Procesa rangos disponibles y escala con un HPA. RabbitMQ da prioridad de consumo a los mineros GPU.
 - **RabbitMQ**: Broker de mensajería. Mantiene la cola de trabajo (`tareas_mineria`) y recibe las soluciones (`solved_blocks`).
 - **Redis**: Base de datos en memoria para la persistencia rápida del estado y la Blockchain.
 
 ### Clúster de Ale (On-Premise / Edge con GPUs)
 Este clúster externo está físicamente separado y especializado en resolver el problema criptográfico (Proof of Work) de la forma más rápida posible usando fuerza bruta paralela.
 - **Worker GPU**: Pods que cuentan con una tolerancia especial (`nvidia.com/gpu: NoSchedule`) para ejecutarse en los nodos con placas de video.
-- **Conexión Externa**: Estos pods no procesan mensajería local, sino que se conectan de forma remota y autenticada al RabbitMQ que vive en el clúster de GKE.
+- **Conexión externa**. Los pods se conectan al RabbitMQ de GKE por AMQPS en el puerto 5671, desde las IP de salida autorizadas de Ale.
 - **Binario CUDA/C++**: El Worker invoca el programa pre-compilado que aprovecha la arquitectura paralela masiva de la GPU para calcular millones de hashes por segundo.
 
 ---
@@ -30,7 +30,7 @@ flowchart TD
     
     subgraph GKE ["Google Kubernetes Engine (Nube Pública)"]
         direction TB
-        Ingress["Ingress Controller"]
+        Ingress["Ingress administrado de GKE"]
         
         subgraph Apps ["Servicios Core"]
             Frontend["Frontend React"]
@@ -49,14 +49,13 @@ flowchart TD
         
         %% Conexiones GKE Internas
         Ingress -->|HTTP| Frontend
-        Ingress -->|API| NCT
-        Ingress -->|API| TRP
+        Frontend -->|"/proxy-api"| NCT
         
         NCT <-->|"Lee/Escribe"| Redis
         NCT -->|"Bloques por minar"| TRP
         TRP -->|"Publica Chunks"| RabbitMQ
         
-        RabbitMQ -->|"Consume Chunks\n(Si GPU está offline)"| WorkerCPU
+        RabbitMQ -->|"Consume rangos disponibles"| WorkerCPU
         WorkerCPU -->|"Bloque Resuelto"| RabbitMQ
         RabbitMQ -->|"Escucha Soluciones"| NCT
     end
@@ -74,8 +73,7 @@ flowchart TD
     %% Conexiones Inter-Clúster y Externas
     User -->|HTTPS| Ingress
     
-    RabbitMQ <-->|"Conexión Remota TCP/AMQP\n(Vía Ingress/NodePort o IP Externa)"| WorkerGPU
-    WorkerGPU -->|"Bloque Resuelto"| RabbitMQ
+    RabbitMQ <-->|"AMQPS 5671\nTareas y soluciones"| WorkerGPU
 
     classDef cloud fill:#dbeafe,color:#1e3a8a,stroke:#3b82f6,stroke-width:2px;
     classDef edge fill:#ffedd5,color:#9a3412,stroke:#f97316,stroke-width:2px;

@@ -30,16 +30,16 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
+from redis.exceptions import RedisError
 from contextlib import asynccontextmanager
 
 from db_blockchain import DBBlockchain, restore_fixture_sticker
-from mining import Mining, RESERVED_POINTS, RESERVED_STICKERS, enqueue, operation_key
+from mining import LEADER_KEY, Mining, RESERVED_POINTS, RESERVED_STICKERS, enqueue, operation_key
 from mining_protocol import canonical_json
 
 TRP_URL = os.environ.get("TRP_URL", os.environ.get("TRP_SERVICE_URL", "http://127.0.0.1:8001"))
 RABBITMQ_URL = os.environ.get("RABBITMQ_URL", "amqp://guest:guest@localhost:5672")
 db = DBBlockchain()
-mining = Mining(db, TRP_URL, RABBITMQ_URL)
 
 
 @asynccontextmanager
@@ -58,6 +58,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         stop.set()
+        release_leadership()
 
 
 app = FastAPI(
@@ -69,98 +70,117 @@ app = FastAPI(
 # ==============================================================================
 # ESTADO DEL ALGORITMO DE BULLY
 # ==============================================================================
-IS_LEADER = False
 HOSTNAME = os.environ.get("HOSTNAME", "nct-0")
 try:
     NODE_ID = int(HOSTNAME.split("-")[-1])
-except:
+except ValueError:
     NODE_ID = 0
 
 PEERS_ENV = os.environ.get("PEERS", "nct-0.nct-svc:8000,nct-1.nct-svc:8000,nct-2.nct-svc:8000")
-PEERS = [p.strip() for p in PEERS_ENV.split(",") if p.strip()]
-LEADER_ID = None
-LAST_HEARTBEAT = time.time()
-ELECTION_IN_PROGRESS = False
+PEERS = {}
+for peer in (item.strip() for item in PEERS_ENV.split(",")):
+    suffix = peer.split(".")[0].split(":")[0].rsplit("-", 1)[-1]
+    if suffix.isascii() and suffix.isdecimal():
+        PEERS[int(suffix)] = peer
+LEASE_SECONDS = 15
+LEADER_TOKEN = f"{NODE_ID}:{uuid4().hex}"
+ELECTION_LOCK = threading.Lock()
+mining = Mining(db, TRP_URL, RABBITMQ_URL, leader_token=LEADER_TOKEN)
 
-def get_leader_peer_hostname():
-    for peer in PEERS:
-        try:
-            peer_id = int(peer.split(".")[0].split("-")[-1])
-            if peer_id == LEADER_ID:
-                return peer
-        except:
-            pass
-    return None
+# A higher-ranked Bully node can preempt a lower-ranked lease. A running owner
+# renews only its own token, so a restarted or partitioned process cannot fence it out.
+CLAIM_LEASE = """
+local current = redis.call('GET', KEYS[1])
+if current and current ~= ARGV[1] then
+    local owner = tonumber(string.match(current, '^([0-9]+):'))
+    if owner and owner >= tonumber(ARGV[2]) then return 0 end
+end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[3])
+return 1
+"""
+RENEW_LEASE = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('EXPIRE', KEYS[1], ARGV[2])
+end
+return 0
+"""
+RELEASE_LEASE = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
+
+def leader_token():
+    try:
+        return db.client.get(LEADER_KEY)
+    except RedisError:
+        return None
+
+
+def lease_owner(token):
+    return int(token.split(":", 1)[0]) if token else None
+
+
+def release_leadership():
+    try:
+        db.client.eval(RELEASE_LEASE, 1, LEADER_KEY, LEADER_TOKEN)
+    except RedisError:
+        pass
+
 
 def start_election():
-    global IS_LEADER, LEADER_ID, ELECTION_IN_PROGRESS
-    ELECTION_IN_PROGRESS = True
-    higher_peers = []
-    
-    for peer in PEERS:
-        try:
-            peer_id = int(peer.split(".")[0].split("-")[-1])
-            if peer_id > NODE_ID:
-                higher_peers.append(peer)
-        except:
-            pass
-            
-    got_response = False
-    for peer in higher_peers:
-        try:
-            resp = requests.post(f"http://{peer}/bully/election", json={"node_id": NODE_ID, "hostname": HOSTNAME}, timeout=2)
-            if resp.status_code == 200:
-                got_response = True
-        except:
-            pass
-            
-    if not got_response:
-        IS_LEADER = True
-        LEADER_ID = NODE_ID
-        ELECTION_IN_PROGRESS = False
-        print(f"NCT {NODE_ID}: SOY EL NUEVO LIDER!")
-        for peer in PEERS:
+    if not ELECTION_LOCK.acquire(blocking=False):
+        return
+    try:
+        if is_leader():
+            return
+        for peer_id, peer in PEERS.items():
+            if peer_id <= NODE_ID:
+                continue
             try:
-                peer_id = int(peer.split(".")[0].split("-")[-1])
-                if peer_id < NODE_ID:
-                    requests.post(f"http://{peer}/bully/coordinator", json={"node_id": NODE_ID, "hostname": HOSTNAME}, timeout=2)
-            except:
-                pass
-    else:
-        IS_LEADER = False
+                response = requests.post(f"http://{peer}/bully/election",
+                                         json={"node_id": NODE_ID, "hostname": HOSTNAME}, timeout=2)
+                if response.ok and response.json().get("status") == "ok":
+                    return
+            except (requests.RequestException, ValueError):
+                continue
+        if db.client.eval(CLAIM_LEASE, 1, LEADER_KEY, LEADER_TOKEN, NODE_ID, LEASE_SECONDS):
+            print(f"NCT {NODE_ID}: líder de minado", flush=True)
+    except RedisError:
+        pass
+    finally:
+        ELECTION_LOCK.release()
+
 
 def is_leader():
-    return IS_LEADER
+    return leader_token() == LEADER_TOKEN
 
 
 def bully_monitor(stop):
-    global LAST_HEARTBEAT, IS_LEADER, LEADER_ID
-    while not stop.wait(5):
-        if IS_LEADER:
-            continue
-            
-        if LEADER_ID is None:
-            start_election()
-            continue
-            
-        leader_peer = get_leader_peer_hostname()
-        if leader_peer:
+    while not stop.is_set():
+        token = leader_token()
+        if token == LEADER_TOKEN:
             try:
-                resp = requests.get(f"http://{leader_peer}/bully/heartbeat", timeout=2)
-                if resp.status_code == 200 and resp.json().get("is_leader"):
-                    LAST_HEARTBEAT = time.time()
-                else:
-                    raise Exception("Not leader anymore")
-            except:
-                print(f"NCT {NODE_ID}: Líder {LEADER_ID} no responde. Iniciando elección...")
-                LEADER_ID = None
-                start_election()
+                db.client.eval(RENEW_LEASE, 1, LEADER_KEY, LEADER_TOKEN, LEASE_SECONDS)
+            except RedisError:
+                pass
+        elif token is None or lease_owner(token) < NODE_ID:
+            start_election()
+        stop.wait(3)
+
 
 @app.middleware("http")
 async def bully_leadership_middleware(request: Request, call_next):
     should_forward = request.method == "POST" and request.url.path.startswith("/smart_contracts/")
-    if should_forward and not IS_LEADER:
-        leader = get_leader_peer_hostname()
+    if should_forward:
+        token = await run_in_threadpool(leader_token)
+        if token == LEADER_TOKEN:
+            return await call_next(request)
+        leader = PEERS.get(lease_owner(token))
+        if leader == PEERS.get(NODE_ID):
+            leader = None
         if not leader:
             return JSONResponse({"detail": "Elección de líder en progreso."}, status_code=503)
         try:
@@ -182,24 +202,15 @@ class BullyMessage(BaseModel):
 
 @app.post("/bully/election")
 def bully_election(msg: BullyMessage):
-    global ELECTION_IN_PROGRESS
     if msg.node_id < NODE_ID:
         threading.Thread(target=start_election, daemon=True).start()
         return {"status": "ok", "message": "I will take over"}
     return {"status": "ignored"}
 
-@app.post("/bully/coordinator")
-def bully_coordinator(msg: BullyMessage):
-    global IS_LEADER, LEADER_ID, ELECTION_IN_PROGRESS, LAST_HEARTBEAT
-    IS_LEADER = False
-    LEADER_ID = msg.node_id
-    ELECTION_IN_PROGRESS = False
-    LAST_HEARTBEAT = time.time()
-    return {"status": "ok"}
 
 @app.get("/bully/heartbeat")
 def bully_heartbeat():
-    return {"status": "alive", "node_id": NODE_ID, "is_leader": IS_LEADER}
+    return {"status": "alive", "node_id": NODE_ID, "is_leader": is_leader()}
 
 # ==============================================================================
 # Pool de Figuritas y RNG (Gacha System - Mundial 2026)
@@ -333,7 +344,7 @@ def pending(operation_id, **extra):
 @app.get("/health")
 def health():
     db.client.ping()
-    return {"status": "ok", "leader": IS_LEADER, "node_id": NODE_ID}
+    return {"status": "ok", "leader": is_leader(), "node_id": NODE_ID}
 
 
 @app.post("/wallet/register_alias")

@@ -2,7 +2,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: worker-cpu-deployment
-  namespace: default
   labels:
     app: worker-cpu
 spec:
@@ -15,10 +14,18 @@ spec:
       labels:
         app: worker-cpu
     spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        node_role: applications
       containers:
       - name: worker-cpu
-        image: us-central1-docker.pkg.dev/project-f3583ede-db03-4872-95c/stickerchain/sticker-worker-cpu:latest
-        imagePullPolicy: Always
+        image: sticker-worker-cpu:unconfigured
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
         # Armamos la URL dinámicamente en tiempo de ejecución para no exponer contraseñas en Git
         command: ["/bin/sh", "-c"]
         args:
