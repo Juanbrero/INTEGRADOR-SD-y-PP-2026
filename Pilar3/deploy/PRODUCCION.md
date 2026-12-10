@@ -11,6 +11,8 @@ GKE aloja el frontend, tres NCT con identidades estables, el TRP, Redis, RabbitM
 
 La infraestructura crea nodos, discos, Cloud NAT y balanceadores con facturación. Revisá el plan antes de aplicarlo y usá un proyecto y un bucket de estado nuevos si no podés recuperar los anteriores. Una instalación nueva arranca con Redis vacío. Las credenciales y la cadena que quedaron en otro entorno requieren su propio respaldo para migrarse. [Precios de GKE](https://cloud.google.com/kubernetes-engine/pricing)
 
+Los grupos `applications` e `infrastructure` usan discos de arranque `pd-balanced` de 30 GB por nodo. Los tres nodos iniciales consumen 90 GB de la cuota regional `SSD_TOTAL_GB`. El máximo configurado de seis nodos consume 180 GB en discos de arranque. Redis y RabbitMQ piden volúmenes persistentes propios. [Cuotas de discos de Compute Engine](https://docs.cloud.google.com/compute/resource-usage#disk_quotas)
+
 ## 1. Subir los cambios a la rama correcta
 
 La rama de trabajo local se llama `main` y sigue a `origin/dev`. GitHub Actions toma el código de **`dev`**. Subí los cambios revisados a esa rama con el despliegue todavía desactivado. La primera configuración puede hacerse en Google Cloud Shell, con `gcloud`, `kubectl`, `jq`, `openssl`, OpenTofu **1.10.7** y, si preferís configurar GitHub por terminal, `gh`. [Instalación de OpenTofu](https://opentofu.org/docs/intro/install/) · [Instalación de GitHub CLI](https://cli.github.com/)
@@ -37,7 +39,8 @@ export ENABLE_EXTERNAL_GPU='false'
 git clone --branch dev "https://github.com/$GH_REPO.git"
 cd INTEGRADOR-SD-y-PP-2026
 gcloud config set project "$GCP_PROJECT_ID"
-gcloud services enable serviceusage.googleapis.com storage.googleapis.com --project="$GCP_PROJECT_ID"
+gcloud services enable serviceusage.googleapis.com storage.googleapis.com \
+  cloudresourcemanager.googleapis.com --project="$GCP_PROJECT_ID"
 gcloud auth application-default print-access-token >/dev/null || gcloud auth application-default login
 gcloud storage buckets create "gs://$STATE_BUCKET" --project="$GCP_PROJECT_ID" \
   --location="$REGION" --uniform-bucket-level-access
@@ -55,6 +58,10 @@ tofu -chdir=Pilar3/infra plan -out=stickerchain.tfplan \
 tofu -chdir=Pilar3/infra show stickerchain.tfplan
 tofu -chdir=Pilar3/infra apply stickerchain.tfplan
 ```
+
+El proveedor de Google necesita Cloud Resource Manager para consultar el proyecto y habilitar las demás APIs. Si `apply` informa `SERVICE_DISABLED` para `cloudresourcemanager.googleapis.com`, ejecutá el comando `gcloud services enable` de arriba, esperá a que se propague la activación y generá un plan nuevo usando el mismo bucket. [Activar APIs de Google Cloud](https://docs.cloud.google.com/sdk/gcloud/reference/services/enable)
+
+Si ya creaste los grupos con discos de 100 GB y falta un nodo por `QUOTA_EXCEEDED` en `SSD_TOTAL_GB`, actualizá el checkout y generá un plan nuevo sobre el mismo estado. Revisá que los cambios de discos afecten solo a `applications` e `infrastructure`. Aplicá ese plan con `tofu -chdir=Pilar3/infra apply -parallelism=1 stickerchain.tfplan` para actualizar un grupo por vez. GKE recrea las máquinas al cambiar los discos de arranque. Verificá los tres nodos `Ready` antes de habilitar el release. [Cambiar el disco de arranque de un grupo](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/node-pools#change_machine_attributes)
 
 Elegí `true` en `ENABLE_EXTERNAL_GPU` si ya vas a reservar la IP regional de AMQPS. También podés habilitarla después con otro plan y el mismo backend. Los nodos de GKE son privados y su plano de control usa el endpoint DNS con IAM. OpenTofu crea cuentas distintas para compilar, desplegar y leer las imágenes. GitHub intercambia su identidad OIDC por credenciales temporarias y el permiso de despliegue está ligado al entorno `production` de la rama `dev`. [Acceso DNS a GKE](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/latest/network-isolation) · [Federación para pipelines](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines)
 

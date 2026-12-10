@@ -163,6 +163,8 @@ resource "google_container_node_pool" "pool" {
   }
   node_config {
     machine_type    = each.value.machine
+    disk_type       = "pd-balanced"
+    disk_size_gb    = 30
     service_account = google_service_account.identity["nodes"].email
     oauth_scopes    = ["https://www.googleapis.com/auth/cloud-platform"]
     labels          = { node_role = each.key }
