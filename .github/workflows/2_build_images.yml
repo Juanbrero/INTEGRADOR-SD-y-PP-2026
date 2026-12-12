@@ -14,6 +14,15 @@ concurrency:
 
 env:
   ARTIFACT_REGISTRY: ${{ vars.ARTIFACT_REGISTRY }}
+  ARTIFACT_REGISTRY_HOST: ${{ vars.ARTIFACT_REGISTRY_HOST }}
+  GCP_BUILD_SERVICE_ACCOUNT: ${{ vars.GCP_BUILD_SERVICE_ACCOUNT }}
+  GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+  GKE_CLUSTER_NAME: ${{ vars.GKE_CLUSTER_NAME }}
+  GKE_LOCATION: ${{ vars.GKE_LOCATION }}
+  GKE_WEB_IP_NAME: ${{ vars.GKE_WEB_IP_NAME }}
+  WEB_DOMAIN: ${{ vars.WEB_DOMAIN }}
   RELEASE_TAG: ${{ github.sha }}-${{ github.run_id }}
 
 jobs:
@@ -21,6 +30,17 @@ jobs:
     if: github.ref == 'refs/heads/dev' && vars.RELEASE_ENABLED == 'true'
     runs-on: ubuntu-latest
     steps:
+      - name: Check release variables
+        run: |
+          required=(ARTIFACT_REGISTRY ARTIFACT_REGISTRY_HOST GCP_BUILD_SERVICE_ACCOUNT
+                    GCP_DEPLOY_SERVICE_ACCOUNT GCP_PROJECT_ID GCP_WORKLOAD_IDENTITY_PROVIDER
+                    GKE_CLUSTER_NAME GKE_LOCATION GKE_WEB_IP_NAME WEB_DOMAIN)
+          for name in "${required[@]}"; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing repository variable $name"
+              exit 1
+            fi
+          done
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -74,14 +94,14 @@ jobs:
       - id: auth
         uses: google-github-actions/auth@v3
         with:
-          project_id: ${{ vars.GCP_PROJECT_ID }}
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_BUILD_SERVICE_ACCOUNT }}
+          project_id: ${{ env.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GCP_BUILD_SERVICE_ACCOUNT }}
           token_format: access_token
           create_credentials_file: false
       - uses: docker/login-action@v3
         with:
-          registry: ${{ vars.ARTIFACT_REGISTRY_HOST }}
+          registry: ${{ env.ARTIFACT_REGISTRY_HOST }}
           username: oauth2accesstoken
           password: ${{ steps.auth.outputs.access_token }}
       - name: Check immutable release image
@@ -111,29 +131,26 @@ jobs:
       contents: read
       id-token: write
     env:
-      WEB_DOMAIN: ${{ vars.WEB_DOMAIN }}
-      GKE_WEB_IP_NAME: ${{ vars.GKE_WEB_IP_NAME }}
       GKE_AMQPS_IP: ${{ vars.GKE_AMQPS_IP }}
       ALE_EGRESS_CIDRS: ${{ vars.ALE_EGRESS_CIDRS }}
       ALE_DEPLOY_ENABLED: ${{ vars.ALE_DEPLOY_ENABLED }}
-      GKE_CLUSTER_NAME: ${{ vars.GKE_CLUSTER_NAME }}
-      GKE_LOCATION: ${{ vars.GKE_LOCATION }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: google-github-actions/auth@v3
         with:
-          project_id: ${{ vars.GCP_PROJECT_ID }}
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          project_id: ${{ env.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOY_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v3
         with:
           install_components: gke-gcloud-auth-plugin
       - name: Resolve Kubernetes client version
         id: version
         run: |
-          master=$(gcloud container clusters describe "$GKE_CLUSTER_NAME" --location "$GKE_LOCATION" --format='value(currentMasterVersion)')
+          master=$(gcloud container clusters describe "$GKE_CLUSTER_NAME" \
+            --project="$GCP_PROJECT_ID" --location="$GKE_LOCATION" --format='value(currentMasterVersion)')
           version=${master%%-gke.*}
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           printf 'kubectl=v%s\n' "$version" >> "$GITHUB_OUTPUT"
@@ -167,7 +184,11 @@ jobs:
             kubectl -n stickerchain delete service rabbitmq-amqps --ignore-not-found
           fi
           for workload in statefulset/redis statefulset/rabbitmq statefulset/nct-statefulset deployment/trp-deployment deployment/worker-cpu-deployment deployment/frontend-deployment; do
-            kubectl -n stickerchain rollout status "$workload" --timeout=8m
+            if ! kubectl -n stickerchain rollout status "$workload" --timeout=8m; then
+              kubectl -n stickerchain get pods,pvc -o wide || true
+              kubectl -n stickerchain get events --sort-by=.metadata.creationTimestamp || true
+              exit 1
+            fi
           done
           kubectl -n stickerchain get ingress,managedcertificate,service
           printf 'GKE release %s\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
