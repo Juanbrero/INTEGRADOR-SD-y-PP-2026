@@ -147,13 +147,18 @@ jobs:
             test -n "$ALE_EGRESS_CIDRS"
           fi
           python3 Pilar3/deploy/render.py gke --tag "$RELEASE_TAG" > "$RUNNER_TEMP/stickerchain-gke.yaml"
-      - uses: google-github-actions/get-gke-credentials@v3
-        with:
-          project_id: ${{ vars.GCP_PROJECT_ID }}
-          cluster_name: ${{ vars.GKE_CLUSTER_NAME }}
-          location: ${{ vars.GKE_LOCATION }}
-          use_dns_based_endpoint: true
-          use_auth_provider: true
+      - name: Configure GKE credentials
+        run: |
+          export KUBECONFIG="$RUNNER_TEMP/stickerchain-kubeconfig"
+          gcloud config set container/use_application_default_credentials true
+          gcloud container clusters get-credentials "$GKE_CLUSTER_NAME" \
+            --project="$GCP_PROJECT_ID" --location="$GKE_LOCATION" --dns-endpoint
+          plugin=$(kubectl config view --minify -o 'jsonpath={.users[0].user.exec.command}')
+          if [[ "${plugin##*/}" != gke-gcloud-auth-plugin ]]; then
+            echo '::error::GKE kubeconfig must use gke-gcloud-auth-plugin'
+            exit 1
+          fi
+          printf 'KUBECONFIG=%s\n' "$KUBECONFIG" >> "$GITHUB_ENV"
       - name: Apply and verify GKE release
         run: |
           kubectl apply --dry-run=server -f "$RUNNER_TEMP/stickerchain-gke.yaml"
