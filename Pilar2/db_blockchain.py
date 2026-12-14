@@ -38,7 +38,8 @@ class DBBlockchain:
         redis_port = int(os.environ.get("REDIS_PORT", 6379))
         
         # Conexión sincrónica a Redis con decode_responses para facilitar el manejo de strings
-        self.client = redis.Redis(host=redis_host, port=redis_port, decode_responses=True)
+        self.client = redis.Redis(host=redis_host, port=redis_port, decode_responses=True,
+                                  socket_connect_timeout=2, socket_timeout=2)
         
         # Verificación del estado inicial de la cadena
         self.atomic(self._create_genesis_block)

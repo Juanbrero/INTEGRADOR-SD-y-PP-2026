@@ -15,6 +15,8 @@ Medir el tiempo requerido para encontrar un nonce valido usando diferentes longi
 
 ## Resultados comparativos
 
+Conservamos los números de la medición original. La columna de hashes por segundo de la GPU era una estimación basada en el nonce ganador. Como la GPU prueba valores en paralelo, esa columna no representa un conteo real de intentos. En la [medición de entrega](../ENTREGA.md#cpu-y-gpu-con-diferentes-prefijos) comparamos el rendimiento usando un caso en el que ambos mineros recorrieron todo el rango.
+
 | Longitud | Prefijo | Numero GPU | Tiempo GPU (s) | Hashes/s GPU | Numero CPU | Tiempo CPU (s) | Hashes/s CPU | Aceleracion GPU vs CPU |
 |----------|---------|------------|----------------|--------------|------------|----------------|--------------|------------------------|
 | 1        | `0`     | 4072       | 0.195935       | 20787.51     | 5          | 0.055900       | 107.33       | 0.29x                  |

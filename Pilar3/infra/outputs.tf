@@ -7,7 +7,6 @@ output "github_variables" {
     GKE_CLUSTER_NAME               = google_container_cluster.primary.name
     GKE_LOCATION                   = google_container_cluster.primary.location
     GKE_WEB_IP_NAME                = google_compute_global_address.web.name
-    GKE_AMQPS_IP                   = try(google_compute_address.rabbit[0].address, "")
     ARTIFACT_REGISTRY              = "${var.region}-docker.pkg.dev/${var.project_id}/${var.repository_name}"
     ARTIFACT_REGISTRY_HOST         = "${var.region}-docker.pkg.dev"
   }
@@ -15,8 +14,4 @@ output "github_variables" {
 
 output "web_ip" {
   value = google_compute_global_address.web.address
-}
-
-output "gpu_pull_service_account" {
-  value = google_service_account.identity["gpu-pull"].email
 }

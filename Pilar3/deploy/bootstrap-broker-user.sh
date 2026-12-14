@@ -35,4 +35,4 @@ fi
 
 printf 'amqps://stickerchain-gpu:%s@%s:5671/%%2F?heartbeat=60' \
   "$(cat "$secrets_dir/rabbit-gpu-password")" "$BROKER_DOMAIN" > "$secrets_dir/gpu-broker-url"
-printf 'Archivos para Ale: broker-ca.crt y gpu-broker-url en %s\n' "$secrets_dir"
+printf 'Archivos para el minero GPU: broker-ca.crt y gpu-broker-url en %s\n' "$secrets_dir"

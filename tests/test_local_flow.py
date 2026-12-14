@@ -88,6 +88,19 @@ class LocalFlow(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.text)
         return response.json()
 
+    def test_status_reports_the_cpu_heartbeat_without_requiring_a_gpu(self):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            response = requests.get(BASE + "/status", timeout=5)
+            if response.status_code == 200:
+                break
+            time.sleep(0.25)
+        status = self.ok(response, 200)
+        self.assertEqual(status["services"]["rabbitmq"], "ok")
+        self.assertGreaterEqual(status["workers"]["cpu"], 1)
+        self.assertEqual(status["workers"]["gpu"], 0)
+        self.assertEqual(status["services"]["worker_gpu"], "offline")
+
     def test_demo_seed_matches_album_and_lists_only_spares(self):
         db = DBBlockchain()
         alice, bob = f"test-{uuid4().hex}", f"test-{uuid4().hex}"

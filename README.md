@@ -1,7 +1,7 @@
 # INTEGRADOR-SD-y-PP-2026 - PROPUESTA
 ## StickerChain: Álbum de Figuritas Digital Descentralizado
 
-Para desplegar el sistema distribuido, seguí la [guía de producción](Pilar3/deploy/PRODUCCION.md). Incluye el alta desde cero de Google Cloud, GitHub Actions y el acceso del minero GPU de Ale.
+La documentación de la entrega está organizada en [Pilar 1 — Minería](Pilar1/README.md), [Pilar 2 — Red distribuida](Pilar2/README.md) y [Pilar 3 — Despliegue](Pilar3/README.md). El [informe de entrega](ENTREGA.md) resume las pruebas, resultados y puntos pendientes. La operación en Google Cloud está en la [guía de producción](Pilar3/deploy/PRODUCCION.md). La [guía de InferHive](Pilar3/deploy/INFERHIVE.md) explica cómo probar una GPU reservada con el álbum local o con GKE y cómo liberarla.
 
 ### Ejecutar en local con Docker Compose
 
@@ -67,7 +67,7 @@ docker compose --env-file .env.local down
 Con el NCT local escuchando en `8000`, ejecutá `npm.cmd ci` y `npm.cmd run dev` desde `frontend`. Vite reenvía `/proxy-api` al NCT local. Si usaste un puerto alternativo como `18000`, configurá `$env:STICKERCHAIN_API_URL = 'http://127.0.0.1:18000'` antes de iniciar Vite. Ejecutá `npm.cmd run build` y `npm.cmd run lint` para comprobar el frontend.
 
 ### Descripción de la Propuesta
-StickerChain es una plataforma descentralizada diseñada para coleccionar e intercambiar figuritas digitales de eventos masivos (como un Mundial). El sistema reemplaza los servidores centrales tradicionales por una red blockchain, garantizando a los usuarios la propiedad absoluta de sus coleccionables y asegurando matemáticamente la escasez o "rareza" de las figuritas.
+StickerChain es un álbum digital para coleccionar figuritas del Mundial e intercambiar las repetidas. Usamos un registro de bloques para conservar los movimientos de puntos y figuritas. Las operaciones las confirma un coordinador elegido entre sus réplicas y el estado se guarda en Redis.
 
 Para cumplir estrictamente con la estructura transaccional requerida de (Usuario A; Usuario B; Monto), la red procesa operaciones utilizando dos tipos de activos digitales que interactúan sobre la misma infraestructura de bloques: los Tokens Coleccionables (figuritas) y los Tokens de Recompensa (monedas/puntos).
 

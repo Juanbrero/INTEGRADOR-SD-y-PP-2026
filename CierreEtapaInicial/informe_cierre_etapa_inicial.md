@@ -1,5 +1,7 @@
 # Cierre etapa inicial - Comparativa CPU vs GPU
 
+Esta comparación corresponde a los mineros por separado. Las pruebas con RabbitMQ, confirmación de bloques y carga en el sistema completo están en el [informe de entrega](../ENTREGA.md).
+
 ## Objetivo
 
 Se ejecuto una bateria de tests sobre las implementaciones CPU y GPU desarrolladas en los hits anteriores. El objetivo fue verificar que ambas implementaciones produzcan resultados equivalentes y comparar sus tiempos de ejecucion.

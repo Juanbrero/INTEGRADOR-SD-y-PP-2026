@@ -31,9 +31,3 @@ variable "repository_name" {
   type    = string
   default = "stickerchain"
 }
-
-variable "enable_external_gpu" {
-  description = "Reserva una IPv4 regional para la conexión AMQPS del clúster de Ale."
-  type        = bool
-  default     = false
-}

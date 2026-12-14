@@ -1,6 +1,7 @@
 """Split a candidate's proof-of-work search into RabbitMQ tasks."""
 
 import logging
+import math
 import os
 import sys
 import time
@@ -21,6 +22,11 @@ NUM_CHUNKS = int(os.getenv("NUM_CHUNKS", "8"))
 NONCES_PER_CHUNK = int(os.getenv("NONCES_PER_CHUNK", "131072"))
 if not 1 <= NUM_CHUNKS <= 1024 or not 1 <= NONCES_PER_CHUNK <= (MAX_NONCE + 1) // NUM_CHUNKS:
     raise ValueError("Configuración inválida del rango de minería")
+SEARCH_WINDOW = NUM_CHUNKS * NONCES_PER_CHUNK
+FRAGMENT_PERCENT = int(os.getenv("TRP_FRAGMENT_PERCENT") or "0")
+if not 0 <= FRAGMENT_PERCENT <= 50:
+    raise ValueError("TRP_FRAGMENT_PERCENT debe estar entre 1 y 50, o quedar vacío")
+FRAGMENT_SIZE = math.ceil(SEARCH_WINDOW * FRAGMENT_PERCENT / 100) if FRAGMENT_PERCENT else NONCES_PER_CHUNK
 
 
 class Candidate(BaseModel):
@@ -32,14 +38,30 @@ class Candidate(BaseModel):
 
 def tasks_for(candidate):
     common = candidate.model_dump()
-    for index in range(NUM_CHUNKS):
-        start = index * NONCES_PER_CHUNK
-        yield dict(common, start_nonce=start, end_nonce=start + NONCES_PER_CHUNK - 1)
+    for start in range(0, SEARCH_WINDOW, FRAGMENT_SIZE):
+        yield dict(common, start_nonce=start, end_nonce=min(start + FRAGMENT_SIZE, SEARCH_WINDOW) - 1)
 
 
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/status")
+def status():
+    result = dict(fragment_percent=FRAGMENT_PERCENT or (100 / NUM_CHUNKS),
+                  chunks=math.ceil(SEARCH_WINDOW / FRAGMENT_SIZE), rabbitmq="unavailable")
+    try:
+        parameters = pika.URLParameters(RABBITMQ_URL)
+        parameters.connection_attempts = 1
+        parameters.socket_timeout = 0.75
+        parameters.stack_timeout = 1.25
+        connection = pika.BlockingConnection(parameters)
+        connection.close()
+        result["rabbitmq"] = "ok"
+    except (pika.exceptions.AMQPError, OSError):
+        pass
+    return result
 
 
 @app.post("/mine")
@@ -53,7 +75,8 @@ def mine(candidate: Candidate):
         channel.queue_declare(TASKS_QUEUE, durable=True)
         channel.confirm_delivery()
         for task in tasks_for(candidate):
-            ttl = int((candidate.deadline - time.time()) * 1000)
+            task["queued_at"] = time.time()
+            ttl = int((candidate.deadline - task["queued_at"]) * 1000)
             if ttl <= 0:
                 raise HTTPException(409, "El candidato venció durante el envío.")
             channel.basic_publish(
@@ -68,7 +91,7 @@ def mine(candidate: Candidate):
     finally:
         if connection and connection.is_open:
             connection.close()
-    return {"status": "success", "chunks": NUM_CHUNKS}
+    return {"status": "success", "chunks": math.ceil(SEARCH_WINDOW / FRAGMENT_SIZE)}
 
 
 if __name__ == "__main__":

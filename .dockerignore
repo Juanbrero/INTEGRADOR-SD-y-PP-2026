@@ -3,5 +3,9 @@
 gha-creds-*.json
 **/__pycache__
 **/.env*
+**/*kubeconfig*
+**/connect.ps1
+**/connect.sh
+**/inferhive-job.json
 bin
 frontend

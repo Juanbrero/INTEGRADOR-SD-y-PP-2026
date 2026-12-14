@@ -26,6 +26,8 @@ resource "google_project_service" "apis" {
     "container.googleapis.com",
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
+    "logging.googleapis.com",
+    "monitoring.googleapis.com",
     "sts.googleapis.com",
   ])
   service            = each.key
@@ -78,7 +80,7 @@ resource "google_artifact_registry_repository" "images" {
 }
 
 resource "google_service_account" "identity" {
-  for_each     = toset(["nodes", "build", "deploy", "gpu-pull"])
+  for_each     = toset(["nodes", "build", "deploy"])
   account_id   = "stickerchain-${each.key}"
   display_name = "StickerChain ${each.key}"
   depends_on   = [google_project_service.apis]
@@ -97,7 +99,7 @@ resource "google_project_iam_member" "deploy" {
 }
 
 resource "google_artifact_registry_repository_iam_member" "images" {
-  for_each   = { nodes = "reader", build = "writer", gpu-pull = "reader" }
+  for_each   = { nodes = "reader", build = "writer" }
   location   = google_artifact_registry_repository.images.location
   repository = google_artifact_registry_repository.images.repository_id
   role       = "roles/artifactregistry.${each.value}"
@@ -120,6 +122,14 @@ resource "google_container_cluster" "primary" {
   }
   release_channel {
     channel = "REGULAR"
+  }
+
+  logging_config {
+    enable_components = ["SYSTEM_COMPONENTS", "WORKLOADS"]
+  }
+
+  monitoring_config {
+    enable_components = ["SYSTEM_COMPONENTS"]
   }
   ip_allocation_policy {
     cluster_secondary_range_name  = "pods"
@@ -176,12 +186,6 @@ resource "google_container_node_pool" "pool" {
 
 resource "google_compute_global_address" "web" {
   name       = "stickerchain-web"
-  depends_on = [google_project_service.apis]
-}
-
-resource "google_compute_address" "rabbit" {
-  count      = var.enable_external_gpu ? 1 : 0
-  name       = "stickerchain-amqps"
   depends_on = [google_project_service.apis]
 }
 

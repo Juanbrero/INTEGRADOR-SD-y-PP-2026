@@ -38,6 +38,7 @@ services:
     environment:
       <<: *rabbit-environment
       NUM_CHUNKS: '4'
+      TRP_FRAGMENT_PERCENT: ${TRP_FRAGMENT_PERCENT:-}
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -62,9 +63,9 @@ services:
       TRP_URL: http://trp:8001
       PEERS: ''
       QR_SECRET_KEY: ${QR_SECRET_KEY:?Generá .env.local de acuerdo al README}
-      INITIAL_DIFFICULTY_LEN: '1'
-      MIN_DIFFICULTY_LEN: '1'
-      MAX_DIFFICULTY_LEN: '1'
+      INITIAL_DIFFICULTY_LEN: ${MINING_PREFIX_LENGTH:-1}
+      MIN_DIFFICULTY_LEN: ${MINING_PREFIX_LENGTH:-1}
+      MAX_DIFFICULTY_LEN: ${MINING_PREFIX_LENGTH:-1}
     depends_on:
       redis:
         condition: service_healthy

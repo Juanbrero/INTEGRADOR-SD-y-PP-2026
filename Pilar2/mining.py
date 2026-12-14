@@ -13,13 +13,14 @@ import requests
 from redis.exceptions import RedisError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mining_protocol import MAX_NONCE, SOLUTIONS_QUEUE, candidate_digest, proof_hash
+from mining_protocol import MAX_NONCE, SOLUTIONS_QUEUE, WORKER_HEARTBEAT_TTL, candidate_digest, proof_hash
 
 logger = logging.getLogger("uvicorn.error").getChild("mining")
 QUEUE = "ledger:pending"
 ACTIVE = "ledger:candidate"
 LEADER_KEY = "ledger:leader"
 DIFFICULTY = "ledger:difficulty"
+WORKER_TYPES = ("cpu", "gpu")
 RESERVED_POINTS = "ledger:reserved_points"
 RESERVED_STICKERS = "ledger:reserved_stickers"
 
@@ -54,12 +55,33 @@ class Mining:
         if not 1 <= self.minimum <= self.maximum <= 8:
             raise ValueError("La dificultad debe estar entre 1 y 8")
         self.initial = self.clamp(int(os.getenv("INITIAL_DIFFICULTY_LEN", "4")))
+        self.cpu_maximum = self.clamp(int(os.getenv("CPU_MAX_DIFFICULTY_LEN", "3")))
         self.timeout = max(10, float(os.getenv("MINING_TIMEOUT_SECONDS", "25")))
         self.fast = float(os.getenv("POW_TOO_FAST_SECONDS", "3"))
         self.slow = float(os.getenv("POW_TOO_SLOW_SECONDS", "20"))
 
     def clamp(self, difficulty):
         return max(self.minimum, min(self.maximum, difficulty))
+
+    def record_heartbeat(self, message):
+        worker_type = message.get("worker_type")
+        worker_id = message.get("miner_id")
+        if worker_type not in WORKER_TYPES or not isinstance(worker_id, str) or not 1 <= len(worker_id) <= 80:
+            return
+        key = f"mining:workers:{worker_type}"
+        now = time.time()
+        with self.db.client.pipeline() as pipe:
+            pipe.zremrangebyscore(key, "-inf", now - WORKER_HEARTBEAT_TTL)
+            pipe.zadd(key, {worker_id: now})
+            pipe.expire(key, WORKER_HEARTBEAT_TTL)
+            pipe.execute()
+
+    def worker_counts(self):
+        since = time.time() - WORKER_HEARTBEAT_TTL
+        with self.db.client.pipeline(transaction=False) as pipe:
+            for mode in WORKER_TYPES:
+                pipe.zcount(f"mining:workers:{mode}", since, "+inf")
+            return dict(zip(WORKER_TYPES, pipe.execute()))
 
     def has_lease(self, pipe):
         if self.leader_token is None:
@@ -85,6 +107,8 @@ class Mining:
             if active and active["published"]:
                 difficulty = self.clamp(difficulty - 1)
                 logger.info("Se reintenta el bloque %s con dificultad %s", latest["index"], difficulty)
+            if not pipe.zcount("mining:workers:gpu", now - WORKER_HEARTBEAT_TTL, "+inf"):
+                difficulty = min(difficulty, self.cpu_maximum)
 
             block = {
                 "id": uuid4().hex,
@@ -128,6 +152,7 @@ class Mining:
         self.db.atomic(mark_published)
 
     def confirm(self, solution):
+        started = time.monotonic()
         nonce = solution.get("nonce")
         if type(nonce) is not int or not 0 <= nonce <= MAX_NONCE:
             return False
@@ -140,7 +165,7 @@ class Mining:
                 return False
             active = json.loads(raw)
             block = active["block"]
-            if solution.get("candidate_id") != block["id"]:
+            if solution.get("candidate_id") != block["id"] or time.time() >= active["deadline"]:
                 return False
 
             digest = candidate_digest(block)
@@ -184,8 +209,10 @@ class Mining:
 
         confirmed = self.db.atomic(commit)
         if confirmed:
-            logger.info("Candidato %s confirmado con nonce %s por %r",
-                        solution["candidate_id"], nonce, str(solution.get("miner_id", ""))[:80])
+            worker_type = solution.get("worker_type")
+            logger.info("Candidato %s confirmado con nonce %s por %r type=%s validation_seconds=%.6f",
+                        solution["candidate_id"], nonce, str(solution.get("miner_id", ""))[:80],
+                        worker_type if worker_type in WORKER_TYPES else "unknown", time.monotonic() - started)
         return confirmed
 
     def dispatch_loop(self, stop, is_leader):
@@ -215,7 +242,10 @@ class Mining:
                     try:
                         solution = json.loads(body)
                         if isinstance(solution, dict):
-                            self.confirm(solution)
+                            if solution.get("kind") == "worker_heartbeat":
+                                self.record_heartbeat(solution)
+                            else:
+                                self.confirm(solution)
                     except (ValueError, UnicodeError):
                         pass
                     if is_leader():

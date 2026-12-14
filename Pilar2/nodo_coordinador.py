@@ -347,6 +347,30 @@ def health():
     return {"status": "ok", "leader": is_leader(), "node_id": NODE_ID}
 
 
+@app.get("/status")
+def status():
+    services = dict(nct="ok", redis="unavailable", trp="unavailable", rabbitmq="unknown",
+                    worker_cpu="unknown", worker_gpu="unknown")
+    workers = None
+    try:
+        workers = mining.worker_counts()
+        services["redis"] = "ok"
+        for mode, count in workers.items():
+            services[f"worker_{mode}"] = "ok" if count else "offline"
+    except RedisError:
+        pass
+    try:
+        response = requests.get(f"{TRP_URL}/status", timeout=2)
+        response.raise_for_status()
+        services["trp"] = "ok"
+        services["rabbitmq"] = response.json()["rabbitmq"]
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        pass
+    healthy = all(services[name] == "ok" for name in ("redis", "trp", "rabbitmq")) and any((workers or {}).values())
+    return JSONResponse(dict(status="ok" if healthy else "degraded", services=services, workers=workers),
+                        status_code=200 if healthy else 503)
+
+
 @app.post("/wallet/register_alias")
 def register_alias(req: SignedTransaction):
     wallet = signed_wallet(req)

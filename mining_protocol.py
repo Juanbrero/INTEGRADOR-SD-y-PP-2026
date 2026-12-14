@@ -6,6 +6,8 @@ import json
 TASKS_QUEUE = "tareas_mineria"
 SOLUTIONS_QUEUE = "solved_blocks"
 MAX_NONCE = 2**32 - 1
+WORKER_HEARTBEAT_INTERVAL = 10
+WORKER_HEARTBEAT_TTL = 45
 
 
 def canonical_json(value):

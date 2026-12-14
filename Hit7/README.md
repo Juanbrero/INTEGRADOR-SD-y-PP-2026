@@ -1,4 +1,8 @@
-1. Compilar el hit7_cuda.cu --> Ctrl + Shift + P > buscar Task: Run Task > Seleccionar la task "CUDA: compilar Hit7 MD5 rango"
+# Hit 7 — Búsqueda de nonces por rango
+
+El [README del Pilar 1](../Pilar1/README.md#ejecución-desde-la-terminal) incluye la compilación con `nvcc` y la ejecución desde terminal. Los ejemplos de abajo usan el binario de Windows.
+
+1. Compilar `hit7_cuda.cu` y guardarlo como `bin/hit7_cuda.exe`.
 2. Ejecutarlo en GPU--> .\bin\hit7_cuda.exe "cadena_base" "prefijo_hash" <min_rango> <max_rango>
 3. Ejecutarlo en CPU (Pyhton) --> python .\Hit7\hit7_cpu.py "cadena_base" "prefijo_hash" <min_rango> <max_rango>
 

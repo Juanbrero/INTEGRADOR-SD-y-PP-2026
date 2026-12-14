@@ -13,23 +13,16 @@ import pika
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from mining_protocol import MAX_NONCE, SOLUTIONS_QUEUE, TASKS_QUEUE, canonical_json, proof_hash
+from mining_protocol import (
+    MAX_NONCE, SOLUTIONS_QUEUE, TASKS_QUEUE, WORKER_HEARTBEAT_INTERVAL,
+    WORKER_HEARTBEAT_TTL, canonical_json, proof_hash,
+)
 
 logger = logging.getLogger(__name__)
 
 
-def mine_with_cuda(digest, prefix, start, end):
-    default = ROOT / "bin" / ("hit7_cuda.exe" if os.name == "nt" else "hit7_cuda")
-    binary = os.getenv("CUDA_BINARY", str(default))
-    result = subprocess.run(
-        [binary, digest, prefix, str(start), str(end)],
-        capture_output=True, text=True, check=True, timeout=20,
-    )
-    answer = result.stdout.strip().splitlines()[-1]
-    if answer == "NO_ENCONTRADO":
-        return None
-    nonce, block_hash = answer.split(":", 1)
-    return int(nonce), block_hash.lower()
+class SolverUnavailable(RuntimeError):
+    """Disconnect this worker so RabbitMQ can reassign its outstanding task."""
 
 
 def solve_task(task, solve):
@@ -51,15 +44,25 @@ def solve_task(task, solve):
     return {"candidate_id": candidate_id, "nonce": nonce, "hash": block_hash}
 
 
-def serve(solve, mode):
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    url = os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672")
+def broker_parameters(url, *, ca_file=None, tls_server_name=None):
     parameters = pika.URLParameters(url)
+    if tls_server_name and not parameters.ssl_options:
+        raise ValueError("RABBITMQ_TLS_SERVER_NAME requiere una conexión AMQPS")
     if parameters.ssl_options:
-        context = ssl.create_default_context(cafile=os.getenv("RABBITMQ_CA_FILE"))
-        parameters.ssl_options = pika.SSLOptions(context, parameters.host)
+        context = ssl.create_default_context(cafile=ca_file)
+        parameters.ssl_options = pika.SSLOptions(context, tls_server_name or parameters.host)
+    return parameters
+
+
+def serve(solve, mode, *, check_ready=None):
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    parameters = broker_parameters(
+        os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672"),
+        ca_file=os.getenv("RABBITMQ_CA_FILE"), tls_server_name=os.getenv("RABBITMQ_TLS_SERVER_NAME"),
+    )
     ready_path = os.getenv("MINER_READY_FILE")
     ready_file = Path(ready_path) if ready_path else None
+    worker_id = os.getenv("MINER_ID") or os.getenv("HOSTNAME") or os.getenv("COMPUTERNAME") or f"worker-{mode}"
     if ready_file:
         ready_file.unlink(missing_ok=True)
     while True:
@@ -72,7 +75,19 @@ def serve(solve, mode):
             channel.basic_qos(prefetch_count=1)
             channel.confirm_delivery()
 
+            def heartbeat():
+                if check_ready:
+                    check_ready()
+                message = dict(kind="worker_heartbeat", worker_type=mode, miner_id=worker_id)
+                channel.basic_publish(
+                    exchange="", routing_key=SOLUTIONS_QUEUE, body=canonical_json(message),
+                    mandatory=True, properties=pika.BasicProperties(expiration=str(WORKER_HEARTBEAT_TTL * 1000)),
+                )
+                connection.call_later(WORKER_HEARTBEAT_INTERVAL, heartbeat)
+
             def process(ch, method, properties, body):
+                received_at = time.time()
+                started_at = time.monotonic()
                 try:
                     task = json.loads(body)
                     solution = solve_task(task, solve)
@@ -80,21 +95,30 @@ def serve(solve, mode):
                     logger.warning("Se descartó una tarea de minería inválida")
                     ch.basic_reject(method.delivery_tag, requeue=False)
                     return
+                except SolverUnavailable:
+                    ch.basic_reject(method.delivery_tag, requeue=True)
+                    raise
                 except (OSError, RuntimeError, subprocess.SubprocessError, IndexError) as exc:
                     logger.error("Falló el minero %s: %s", mode, type(exc).__name__)
                     ch.basic_reject(method.delivery_tag, requeue=False)
                     return
 
                 if solution:
-                    solution["miner_id"] = os.getenv("HOSTNAME", f"worker-{mode}")
+                    solution.update(miner_id=worker_id, worker_type=mode)
                     ch.basic_publish(
                         exchange="", routing_key=SOLUTIONS_QUEUE, body=canonical_json(solution),
                         mandatory=True, properties=pika.BasicProperties(delivery_mode=2),
                     )
                     logger.info("Prueba %s encontrada para %s", mode, solution["candidate_id"])
+                queued_at = task.get("queued_at")
+                logger.info("mining_task type=%s worker=%s candidate=%s prefix=%s found=%s elapsed_seconds=%.6f delivery_seconds=%s",
+                            mode, worker_id, task["candidate_id"], len(task["difficulty_prefix"]), solution is not None,
+                            time.monotonic() - started_at,
+                            round(max(0, received_at - queued_at), 6) if type(queued_at) in (int, float) else "unknown")
                 ch.basic_ack(method.delivery_tag)
 
             priority = 1 if mode == "gpu" else 0
+            heartbeat()
             channel.basic_consume(TASKS_QUEUE, process, arguments={"x-priority": priority})
             if ready_file:
                 ready_file.touch()
@@ -113,4 +137,6 @@ def serve(solve, mode):
 
 
 if __name__ == "__main__":
+    from Pilar3.inferhive_gpu import mine_with_cuda
+
     serve(mine_with_cuda, "gpu")

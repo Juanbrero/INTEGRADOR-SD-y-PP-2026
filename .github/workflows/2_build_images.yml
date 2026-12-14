@@ -3,13 +3,15 @@ name: Release StickerChain
 on:
   push:
     branches: [dev]
+  pull_request:
+    branches: [dev]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: stickerchain-production
+  group: ${{ github.event_name == 'pull_request' && format('stickerchain-pr-{0}', github.event.pull_request.number) || 'stickerchain-production' }}
   cancel-in-progress: false
 
 env:
@@ -26,8 +28,50 @@ env:
   RELEASE_TAG: ${{ github.sha }}-${{ github.run_id }}
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: recursive
+      - name: Scan Git history for secrets
+        run: |
+          scanner=$(mktemp -d)
+          curl --fail --silent --show-error --location \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output "$scanner/gitleaks.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $scanner/gitleaks.tar.gz" | sha256sum --check
+          tar -xzf "$scanner/gitleaks.tar.gz" -C "$scanner" gitleaks
+          "$scanner/gitleaks" git --redact=100 --no-banner "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci && npm run lint
+        working-directory: frontend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: python3 -m compileall -q Pilar2 Pilar3 mining_protocol.py
+      - run: python3 -m pip install -r requirements.txt
+      - run: python3 -m unittest discover -s tests -p 'test_*_unit.py'
+      - name: Verify purchase and exchange flows in Compose
+        run: |
+          config="$RUNNER_TEMP/stickerchain-ci.env"
+          umask 077
+          printf 'RABBITMQ_PASSWORD=%s\nQR_SECRET_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > "$config"
+          compose=(docker compose --env-file "$config" -p stickerchain-ci)
+          trap '"${compose[@]}" down -v' EXIT
+          "${compose[@]}" up --build -d --wait --wait-timeout 150 nct worker-cpu
+          "${compose[@]}" exec -T nct python -u - < tests/test_local_flow.py
+
   verify:
-    if: github.ref == 'refs/heads/dev' && vars.RELEASE_ENABLED == 'true'
+    if: >-
+      github.ref == 'refs/heads/dev' && vars.RELEASE_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && !contains(github.event.head_commit.message, '[solo ci]')))
     runs-on: ubuntu-latest
     steps:
       - name: Check release variables
@@ -41,27 +85,9 @@ jobs:
               exit 1
             fi
           done
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm ci && npm run lint
-        working-directory: frontend
-      - run: python3 -m compileall -q Pilar2 Pilar3 mining_protocol.py
-      - name: Verify purchase and exchange flows in Compose
-        run: |
-          config="$RUNNER_TEMP/stickerchain-ci.env"
-          umask 077
-          printf 'RABBITMQ_PASSWORD=%s\nQR_SECRET_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > "$config"
-          compose=(docker compose --env-file "$config" -p stickerchain-ci)
-          trap '"${compose[@]}" down -v' EXIT
-          "${compose[@]}" up --build -d --wait --wait-timeout 150 nct worker-cpu
-          "${compose[@]}" exec -T nct python -u - < tests/test_local_flow.py
 
   build:
-    needs: verify
+    needs: [check, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -130,10 +156,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    env:
-      GKE_AMQPS_IP: ${{ vars.GKE_AMQPS_IP }}
-      ALE_EGRESS_CIDRS: ${{ vars.ALE_EGRESS_CIDRS }}
-      ALE_DEPLOY_ENABLED: ${{ vars.ALE_DEPLOY_ENABLED }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -159,10 +181,6 @@ jobs:
           version: ${{ steps.version.outputs.kubectl }}
       - name: Render GKE release
         run: |
-          if [[ "$ALE_DEPLOY_ENABLED" == true ]]; then
-            test -n "$GKE_AMQPS_IP"
-            test -n "$ALE_EGRESS_CIDRS"
-          fi
           python3 Pilar3/deploy/render.py gke --tag "$RELEASE_TAG" > "$RUNNER_TEMP/stickerchain-gke.yaml"
       - name: Configure GKE credentials
         run: |
@@ -176,14 +194,17 @@ jobs:
             exit 1
           fi
           printf 'KUBECONFIG=%s\n' "$KUBECONFIG" >> "$GITHUB_ENV"
-      - name: Apply and verify GKE release
+      - name: Apply and verify GKE core services
         run: |
           kubectl apply --dry-run=server -f "$RUNNER_TEMP/stickerchain-gke.yaml"
-          kubectl apply -f "$RUNNER_TEMP/stickerchain-gke.yaml"
-          if [[ -z "$GKE_AMQPS_IP" && -z "$ALE_EGRESS_CIDRS" ]]; then
-            kubectl -n stickerchain delete service rabbitmq-amqps --ignore-not-found
-          fi
-          for workload in statefulset/redis statefulset/rabbitmq statefulset/nct-statefulset deployment/trp-deployment deployment/worker-cpu-deployment deployment/frontend-deployment; do
+          kubectl apply -f "$RUNNER_TEMP/stickerchain-gke.yaml" -l 'app in (redis,rabbitmq)'
+          for workload in statefulset/redis statefulset/rabbitmq; do
+            kubectl -n stickerchain rollout status "$workload" --timeout=8m
+          done
+      - name: Apply and verify GKE application services
+        run: |
+          kubectl apply -f "$RUNNER_TEMP/stickerchain-gke.yaml" -l 'app notin (redis,rabbitmq)'
+          for workload in statefulset/nct-statefulset deployment/trp-deployment deployment/worker-cpu-deployment deployment/frontend-deployment; do
             if ! kubectl -n stickerchain rollout status "$workload" --timeout=8m; then
               kubectl -n stickerchain get pods,pvc -o wide || true
               kubectl -n stickerchain get events --sort-by=.metadata.creationTimestamp || true
@@ -192,27 +213,3 @@ jobs:
           done
           kubectl -n stickerchain get ingress,managedcertificate,service
           printf 'GKE release %s\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
-
-  deploy-ale:
-    needs: deploy-gke
-    if: vars.ALE_DEPLOY_ENABLED == 'true'
-    runs-on: [self-hosted, linux, x64, stickerchain-ale]
-    environment: ale-production
-    env:
-      ALE_NAMESPACE: ${{ vars.ALE_NAMESPACE }}
-      ALE_KUBE_CONTEXT: ${{ vars.ALE_KUBE_CONTEXT }}
-      ALE_RUNTIME_CLASS: ${{ vars.ALE_RUNTIME_CLASS }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Apply and verify GPU release
-        run: |
-          test -n "$ALE_KUBE_CONTEXT"
-          out=$(mktemp)
-          trap 'rm -f "$out"' EXIT
-          python3 Pilar3/deploy/render.py ale --tag "$RELEASE_TAG" > "$out"
-          kubectl --context "$ALE_KUBE_CONTEXT" -n "$ALE_NAMESPACE" apply --dry-run=server -f "$out"
-          kubectl --context "$ALE_KUBE_CONTEXT" -n "$ALE_NAMESPACE" apply -f "$out"
-          kubectl --context "$ALE_KUBE_CONTEXT" -n "$ALE_NAMESPACE" rollout status deployment/worker-gpu-deployment --timeout=8m
-          printf 'Ale GPU release %s\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"

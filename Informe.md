@@ -1,10 +1,15 @@
-# Informe TP Integrador
+# Informe TP Integrador — Apuntes del Pilar 1
+
+Estos apuntes corresponden a la primera etapa de CUDA. El [informe de entrega](ENTREGA.md) reúne el estado de los tres pilares y las mediciones de integración.
+
 ## Pilar 1
 ### Entorno utilizado
 
-### Problemas
+La primera etapa se realizó en Windows con CUDA Toolkit y el compilador de Visual Studio. La imagen de despliegue final se compila en Linux con CUDA 12.4.1. Son dos entornos de trabajo distintos.
 
-### Setup.
+### Preparación del entorno
+
+La parte que más tiempo llevó fue combinar el driver, el Toolkit y un compilador compatible. El [README del Pilar 1](Pilar1/README.md) deja el comando de compilación y un ejemplo para verificar el minero desde terminal.
 
 ### Características del hardware nativo
 **GPU:** NVIDIA GeForce GTX 1650 Super

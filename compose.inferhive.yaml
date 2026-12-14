@@ -1,0 +1,5 @@
+# Se agrega a compose.yaml únicamente para la prueba desde la PC.
+services:
+  rabbitmq:
+    ports:
+      - '127.0.0.1:15673:5672'
